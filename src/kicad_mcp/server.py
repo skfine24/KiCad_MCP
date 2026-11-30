@@ -648,9 +648,13 @@ def search_footprints(
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_pinout(lib_id: str) -> dict:
-    """Return a symbol's pins (number, name, type, unit, position)."""
-    return library.get_pinout(lib_id)
+def get_pinout(lib_id: str, project_dir: str | None = None) -> dict:
+    """Return a symbol's pins (number, name, type, unit, position).
+
+    project_dir (the folder with the project's sym-lib-table) also resolves
+    project-specific symbol libraries.
+    """
+    return library.get_pinout(lib_id, _resolve(project_dir) if project_dir else None)
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -677,7 +681,7 @@ def _netlist_for(sch: Path, refresh: bool = True, expected_revision: str | None 
             "revision mismatch: schematic changed since it was read "
             f"(expected {expected_revision})"
         )
-    netlist_path = sch.parent / f"{sch.stem}-netlist.net"
+    netlist_path = paths.netlist_path_for(sch)
     meta_path = netlist_path.with_name(netlist_path.name + ".meta.json")
     source_rev = paths.file_revision(sch)
     stale = False

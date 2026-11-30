@@ -426,7 +426,7 @@ def export_netlist(
     refresh: bool = True,
 ) -> dict:
     sch = _require_file(schematic_path, ".kicad_sch")
-    out = paths.normalize_path(output_path) if output_path else sch.parent / f"{sch.stem}-netlist.net"
+    out = paths.normalize_path(output_path) if output_path else paths.netlist_path_for(sch)
     out.parent.mkdir(parents=True, exist_ok=True)
     if not refresh and out.is_file() and out.stat().st_mtime_ns >= sch.stat().st_mtime_ns:
         return {

@@ -84,7 +84,23 @@ def _insert_node(tree: list, node: list) -> None:
     tree.append(node)
 
 
-def _project_context(tree: list) -> tuple[str, str]:
+def _project_name(sch_path: Path | None) -> str:
+    """KiCad project name for a schematic: the stem of its .kicad_pro."""
+    if sch_path is None:
+        return "kicad_project"
+    sch_path = Path(sch_path)
+    pros = sorted(sch_path.parent.glob("*.kicad_pro"))
+    for pro in pros:
+        if pro.stem == sch_path.stem:
+            return pro.stem
+    if len(pros) == 1:
+        return pros[0].stem
+    return sch_path.stem
+
+
+def _project_context(tree: list, sch_path: Path | None = None) -> tuple[str, str]:
+    # An existing instance is authoritative; an empty schematic falls back to
+    # the project file next to it (KiCad shows "?" references on a mismatch).
     for symbol in sexpr.get_all(tree, "symbol"):
         instances = sexpr.get_first(symbol, "instances")
         if not instances:
@@ -96,10 +112,11 @@ def _project_context(tree: list) -> tuple[str, str]:
         if not path_node or len(path_node) < 2:
             continue
         return str(project[1]), str(path_node[1])
+    name = _project_name(sch_path)
     root_uuid = sexpr.get_value(tree, "uuid")
     if root_uuid:
-        return "kicad_project", f"/{root_uuid}"
-    return "kicad_project", "/"
+        return name, f"/{root_uuid}"
+    return name, "/"
 
 
 def _find_symbol(tree: list, ref: str) -> list:
@@ -555,7 +572,7 @@ def _add_symbol_node(
             pinout = library.get_pinout(lib_id)
         except (FileNotFoundError, KeyError, ValueError):
             pass
-    project_name, root_path = _project_context(tree)
+    project_name, root_path = _project_context(tree, sch_path)
     token = _new_uuid()
     instance = [
         "symbol",

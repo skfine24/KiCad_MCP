@@ -316,6 +316,11 @@ Linux, set them through environment variables in the MCP client config:
 | `KICAD_API_SOCKET` | live IPC | `ipc:///tmp/kicad/api.sock` |
 | `KICAD_SYMBOL_DIR`, `KICAD_FOOTPRINT_DIR` | library search | none on Linux |
 | `KICAD10_3DMODEL_DIR` | 3D body overlap check | none on Linux |
+| `KICAD_MCP_NETLIST_DIR` | keep cached netlists (`list_nets`, `trace_net`, ...) out of the project folder (all platforms) | `<schematic>-netlist.net` beside the schematic |
+
+Project symbol libraries listed in the project's `sym-lib-table` (with
+`${KIPRJMOD}`) are resolved by `sch_add_symbol` and by `get_pinout` (pass
+`project_dir`), on all platforms.
 
 **Native packages** (`apt`/`dnf`/`zypper`): `kicad-cli` and a `python3` with
 `pcbnew` are usually on `PATH` already; only the library directories need
