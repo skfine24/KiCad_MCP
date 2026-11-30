@@ -12,6 +12,10 @@ SEARCH_URL = f"{API_BASE}/ftps/wm/product/query/list"
 PRODUCT_URL = f"{API_BASE}/ftps/wm/product/detail"
 ALTERNATE_URL = f"{API_BASE}/ftps/wm/product/alternate/part"
 
+# LCSC catalog IDs used by the search API.
+CATALOG_ALUMINUM_ELECTROLYTIC = 1140
+CATALOG_ALUMINUM_POLYMER = 1139
+
 # The public LCSC search API is used by the website itself and works without a
 # login. These headers mirror the browser request (Origin/Referer are required).
 API_HEADERS = {

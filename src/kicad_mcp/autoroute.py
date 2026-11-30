@@ -1,7 +1,7 @@
-"""Freerouting 2.6.0 autoroute integration.
+"""Freerouting autoroute integration.
 
-Exports a Specctra DSN, runs the Freerouting 2.6.0 executable JAR with a
-Java 25+ runtime, and imports the resulting SES back into the board.
+Exports a Specctra DSN, runs the Freerouting executable JAR with a Java runtime
+that meets ``MIN_JAVA_MAJOR``, and imports the resulting SES back into the board.
 
 The JAR is auto-detected from the official KiCad Freerouting plugin
 (``Documents/KiCad/<version>/3rdparty/plugins/app_freerouting_kicad-plugin``)
@@ -21,20 +21,35 @@ from pathlib import Path
 
 from . import paths, pcb_edit
 
-JAVA_DOWNLOAD_URL = "https://adoptium.net/temurin/releases/?version=25"
 MIN_JAVA_MAJOR = 25
 MIN_FREEROUTING_VERSION = (2, 6, 0)
-MIN_FREEROUTING_VERSION_TEXT = "2.6.0"
+MIN_FREEROUTING_VERSION_TEXT = ".".join(
+    str(part) for part in MIN_FREEROUTING_VERSION
+)
+JAVA_DOWNLOAD_URL = (
+    f"https://adoptium.net/temurin/releases/?version={MIN_JAVA_MAJOR}"
+)
 FREEROUTING_DOWNLOAD_URL = (
-    "https://github.com/freerouting/freerouting/releases/tag/v2.6.0"
+    "https://github.com/freerouting/freerouting/releases/tag/"
+    f"v{MIN_FREEROUTING_VERSION_TEXT}"
+)
+JAVA_VENDOR_DIRS = (
+    "Eclipse Adoptium",
+    "Java",
+    "Microsoft",
+    "Zulu",
+    "Amazon Corretto",
+    "BellSoft",
+    "Semeru",
 )
 INSTALL_GUIDE = (
-    "Freerouting 2.6.0 must be installed manually. "
-    f"Download freerouting-2.6.0.jar from {FREEROUTING_DOWNLOAD_URL}, then either "
+    f"Freerouting {MIN_FREEROUTING_VERSION_TEXT} must be installed manually. "
+    f"Download freerouting-{MIN_FREEROUTING_VERSION_TEXT}.jar from "
+    f"{FREEROUTING_DOWNLOAD_URL}, then either "
     "place it at %USERPROFILE%\\.kicad-mcp\\freerouting.jar or install the official "
     "Freerouting plugin in KiCad's Plugin and Content Manager (auto-detected under "
     "Documents/KiCad/<version>/3rdparty/plugins/app_freerouting_kicad-plugin/jar). "
-    f"Install Eclipse Temurin JDK 25+ ({JAVA_DOWNLOAD_URL}). "
+    f"Install Eclipse Temurin JDK {MIN_JAVA_MAJOR}+ ({JAVA_DOWNLOAD_URL}). "
     "Set FREEROUTING_JAR / FREEROUTING_JAVA to override the detected paths. "
     "Run check_autorouter to verify."
 )
@@ -57,7 +72,7 @@ def _version_tuple(value: str | None) -> tuple[int, ...]:
 def jar_version(path: str | Path) -> str | None:
     """Return the Freerouting version from the file name or JAR manifest.
 
-    The official JAR is named ``freerouting-2.6.0.jar``.  A renamed JAR (for
+    The official JAR is named ``freerouting-<version>.jar``.  A renamed JAR (for
     example ``%USERPROFILE%\\.kicad-mcp\\freerouting.jar``) is read from
     ``META-INF/MANIFEST.MF`` instead.
     """
@@ -122,6 +137,7 @@ def _java_major(java: Path) -> int:
         proc = subprocess.run(
             [str(java), "-version"],
             capture_output=True,
+            check=False,
             text=True,
             timeout=20,
         )
@@ -132,8 +148,41 @@ def _java_major(java: Path) -> int:
     return int(match.group(1)) if match else 0
 
 
+def _java_binary_name() -> str:
+    return "java.exe" if os.name == "nt" else "java"
+
+
+def _java_candidates() -> list[Path]:
+    """Collect Java candidates from JAVA_HOME, Program Files and PATH."""
+    candidates: list[Path] = []
+    java_home = os.environ.get("JAVA_HOME", "").strip()
+    if java_home:
+        candidates.append(Path(java_home) / "bin" / _java_binary_name())
+
+    program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+    for vendor in JAVA_VENDOR_DIRS:
+        for pattern in (
+            program_files / vendor / "jdk-*" / "bin" / _java_binary_name(),
+            program_files / vendor / "jdk*" / "bin" / _java_binary_name(),
+        ):
+            candidates.extend(Path(path) for path in glob.glob(str(pattern)))
+
+    on_path = shutil.which("java")
+    if on_path:
+        candidates.append(Path(on_path))
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for candidate in candidates:
+        key = str(candidate).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(candidate)
+    return unique
+
+
 def find_java() -> Path:
-    """Return a Java 25+ executable (Freerouting 2.6.0 requirement)."""
+    """Return a Java runtime that meets ``MIN_JAVA_MAJOR``."""
     override = os.environ.get("FREEROUTING_JAVA", "").strip()
     if override:
         path = Path(override)
@@ -141,27 +190,13 @@ def find_java() -> Path:
             raise FileNotFoundError(f"FREEROUTING_JAVA does not exist: {path}")
         return path
 
-    patterns = [
-        r"C:\Program Files\Eclipse Adoptium\jdk-25*\bin\java.exe",
-        r"C:\Program Files\Java\jdk-25*\bin\java.exe",
-        r"C:\Program Files\Eclipse Adoptium\jdk-2[6-9]*\bin\java.exe",
-        r"C:\Program Files\Java\jdk-2[6-9]*\bin\java.exe",
-        r"C:\Program Files\Eclipse Adoptium\jdk-3*\bin\java.exe",
-        r"C:\Program Files\Java\jdk-3*\bin\java.exe",
-    ]
-    candidates: list[Path] = []
-    for pattern in patterns:
-        candidates.extend(Path(path) for path in glob.glob(pattern))
-
-    on_path = shutil.which("java")
-    if on_path:
-        candidates.append(Path(on_path))
-
+    candidates = _java_candidates()
     viable = [(java, _java_major(java)) for java in candidates if java.is_file()]
     viable = [(java, major) for java, major in viable if major >= MIN_JAVA_MAJOR]
     if not viable:
         raise RuntimeError(
-            "Freerouting 2.6.0 needs Java 25+. Install Temurin 25 "
+            f"Freerouting {MIN_FREEROUTING_VERSION_TEXT} needs Java "
+            f"{MIN_JAVA_MAJOR}+. Install Temurin {MIN_JAVA_MAJOR} "
             f"({JAVA_DOWNLOAD_URL}) or set FREEROUTING_JAVA."
         )
     viable.sort(key=lambda item: item[1], reverse=True)
@@ -169,7 +204,7 @@ def find_java() -> Path:
 
 
 def check_autorouter() -> dict:
-    """Check Freerouting 2.6.0+ and Java 25+ readiness with install guidance."""
+    """Check Freerouting and Java readiness with install guidance."""
     result = {
         "ok": False,
         "version_ok": False,
@@ -213,7 +248,7 @@ def autoroute(
     ses_path: str | Path | None = None,
     backup: bool = True,
 ) -> dict:
-    """Route a PCB with Freerouting 2.6.0 and import the SES result."""
+    """Route a PCB with Freerouting and import the SES result."""
     pcb = paths.normalize_path(pcb_path)
     jar = find_freerouting_jar()
     version = jar_version(jar)
@@ -227,7 +262,7 @@ def autoroute(
     if java_major and java_major < MIN_JAVA_MAJOR:
         raise RuntimeError(
             f"Java {java_major} is installed, but Java {MIN_JAVA_MAJOR}+ is required. "
-            f"Install Temurin 25 ({JAVA_DOWNLOAD_URL}) or set FREEROUTING_JAVA."
+            f"Install Temurin {MIN_JAVA_MAJOR} ({JAVA_DOWNLOAD_URL}) or set FREEROUTING_JAVA."
         )
 
     dsn = paths.normalize_path(dsn_path) if dsn_path else pcb.with_suffix(".dsn")
@@ -248,6 +283,7 @@ def autoroute(
     proc = subprocess.run(
         command,
         capture_output=True,
+        check=False,
         text=True,
         encoding="utf-8",
         errors="replace",

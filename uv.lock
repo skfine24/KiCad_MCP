@@ -750,7 +750,6 @@ wheels = [
 
 [[package]]
 name = "kicad-mcp"
-version = "0.9.6"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

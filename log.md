@@ -1,3 +1,66 @@
+# 2026-11-30: Hardcoding cleanup (env vars, constants, single version source)
+
+## Summary
+
+- Replaced hardcoded Java installation paths in `autoroute.py` with
+  `JAVA_HOME`, `ProgramFiles`, vendor directories and `jdk-*` globs filtered by
+  `MIN_JAVA_MAJOR`.
+- Replaced the hardcoded KiCad demo path in `tests/paths.py` with
+  `KICAD_DEMO_DIR` or `ProgramFiles/KiCad/*/share/kicad/demos/pic_programmer`
+  discovery (newest version first).
+- Made `kicad_mcp.__version__` the single version source: `pyproject.toml`
+  now uses `dynamic = ["version"]` with `attr = "kicad_mcp.__version__"`.
+- Added `scripts/check_release.py` and `tests/test_release.py` to verify the
+  README release version and tool count against the package/registry.
+- Added LCSC catalog constants `CATALOG_ALUMINUM_ELECTROLYTIC` (1140) and
+  `CATALOG_ALUMINUM_POLYMER` (1139); removed the magic numbers from the
+  `search_lcsc` docstring.
+- Added AGENTS.md rule 19: no hardcoded personal/machine values; use env vars,
+  `Path.home()`, placeholders and named constants.
+
+## Files Changed
+
+- `src/kicad_mcp/autoroute.py`
+- `src/kicad_mcp/parts/sites/lcsc.py`
+- `src/kicad_mcp/server.py` (docstring)
+- `tests/paths.py`
+- `tests/test_release.py` (new)
+- `scripts/check_release.py` (new)
+- `pyproject.toml`, `uv.lock`
+- `C:\Users\<user>\.config\opencode\AGENTS.md` (local config, rule 19)
+- `log.md`
+
+## Reason
+
+The v0.9.6 work exposed hardcoded machine paths (Java installs, KiCad demo)
+and duplicated the version string. Future updates should use environment
+variables, discovery and named constants so the code works on other machines
+and cannot leak local paths.
+
+## Root Cause / Gap
+
+- Java discovery used fixed `Program Files\...\jdk-25*` / `jdk-2[6-9]*`
+  patterns instead of `JAVA_HOME` + vendor globs filtered by the minimum
+  version.
+- `tests/paths.py` hardcoded `Program Files\KiCad\10.0\...`.
+- Version `0.9.6` was duplicated in `pyproject.toml` and `__init__.py`.
+- LCSC catalog IDs were magic numbers in a docstring.
+- No release check verified README version/tool count against the code.
+
+## Validation
+
+- `pytest -q`: 60 passed (57 existing + 3 release checks).
+- `scripts/check_release.py`: `OK: version 0.9.6, 121 tools`.
+- `uv lock`: updated the editable package to dynamic version; `uv lock --check`
+  passed.
+- `uv build --wheel`: `kicad_mcp-0.9.6-py3-none-any.whl`; wheel metadata
+  `Version: 0.9.6`.
+- `autoroute.find_java()` found Java via the `ProgramFiles` vendor glob;
+  `check_autorouter` still `ok:true`.
+- `tests/paths.py` discovered the demo under `ProgramFiles/KiCad/<version>/...`.
+- `ruff check --select E4,E7,E9,F src tests scripts`: only four pre-existing
+  `E741` findings in `ipc.py`.
+
 # 2026-11-30: KiCad MCP server v0.9.6 (tooling improvements + autorouter check)
 
 ## Summary

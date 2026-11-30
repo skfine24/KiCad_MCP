@@ -2061,8 +2061,9 @@ def search_lcsc(
     ('100nF 0805'), or an LCSC part number ('C3013946'). The public LCSC search
     API works without login.
 
-    ``catalog_ids`` restricts the search to LCSC catalogs (for example 1140 =
-    Aluminum Electrolytic Capacitors, 1139 = Aluminum-Polymer Capacitors).
+    ``catalog_ids`` restricts the search to LCSC catalogs (for example
+    ``lcsc.CATALOG_ALUMINUM_ELECTROLYTIC`` or
+    ``lcsc.CATALOG_ALUMINUM_POLYMER``).
     ``package``/``min_stock`` filter the returned rows. ``basic_only`` filters
     to ``basic_parts`` when a JLCPCB Basic list is supplied; the LCSC public API
     does not expose the JLCPCB Basic/Extended flag itself, so without a list
