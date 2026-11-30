@@ -34,12 +34,26 @@ def find_kicad_cli() -> Path:
 
 
 def find_kicad_python() -> Path:
+    """Python interpreter that can ``import pcbnew``.
+
+    Order: ``KICAD_PYTHON`` env var, KiCad's bundled python.exe on Windows,
+    then ``python3`` on PATH (Linux/macOS distro packages install pcbnew into
+    the system Python). For Flatpak KiCad point ``KICAD_PYTHON`` at a wrapper
+    that runs ``flatpak run --command=python3 org.kicad.KiCad "$@"``.
+    """
+    env_path = os.environ.get("KICAD_PYTHON")
+    if env_path and Path(env_path).is_file():
+        return Path(env_path)
     program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     for version in DEFAULT_KICAD_VERSIONS:
         candidate = Path(program_files) / "KiCad" / version / "bin" / "python.exe"
         if candidate.is_file():
             return candidate
-    raise FileNotFoundError("KiCad bundled python.exe not found")
+    if os.name != "nt":
+        which = shutil.which("python3")
+        if which:
+            return Path(which)
+    raise FileNotFoundError("KiCad python with pcbnew not found; set KICAD_PYTHON env var")
 
 
 def run_cli(args: list[str], timeout: float = _DEFAULT_TIMEOUT) -> subprocess.CompletedProcess:

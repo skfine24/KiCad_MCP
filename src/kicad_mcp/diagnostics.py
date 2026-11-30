@@ -20,19 +20,16 @@ def _check(name: str, fn) -> dict:
 
 
 def _library_dirs() -> dict:
-    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    root = None
-    for version in kicad_cli.DEFAULT_KICAD_VERSIONS:
-        candidate = Path(program_files) / "KiCad" / version / "share" / "kicad"
-        if candidate.is_dir():
-            root = candidate
-            break
-    if root is None:
-        return {"symbols": None, "footprints": None, "3dmodels": None}
+    # Same lookup as the tools themselves (env overrides first, then Program Files).
+    from . import library, mechanical
+
+    symbols = library.symbol_dirs()
+    footprints = library.footprint_dirs()
+    models = mechanical._model_root()
     return {
-        "symbols": str(root / "symbols"),
-        "footprints": str(root / "footprints"),
-        "3dmodels": str(root / "3dmodels"),
+        "symbols": str(symbols[0]) if symbols else None,
+        "footprints": str(footprints[0]) if footprints else None,
+        "3dmodels": str(models) if models else None,
     }
 
 

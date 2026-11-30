@@ -229,6 +229,10 @@ print(json.dumps(out))
 
 
 def _model_root() -> Path | None:
+    for env_name in ("KICAD10_3DMODEL_DIR", "KICAD_3DMODEL_DIR"):
+        env = os.environ.get(env_name)
+        if env and Path(env).expanduser().is_dir():
+            return Path(env).expanduser()
     program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     for version in kicad_cli.DEFAULT_KICAD_VERSIONS:
         candidate = Path(program_files) / "KiCad" / version / "share" / "kicad" / "3dmodels"
