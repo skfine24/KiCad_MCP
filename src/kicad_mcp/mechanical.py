@@ -249,7 +249,27 @@ def _expand_model(filename: str) -> str:
     for token in ("${KICAD10_3DMODEL_DIR}", "${KICAD9_3DMODEL_DIR}", "${KISYS3DMOD}"):
         if token in text and root is not None:
             text = text.replace(token, str(root))
-    return text
+    return _model_alternative(text)
+
+
+_MODEL_EXTS = (".step", ".stp", ".wrl")
+
+
+def _model_alternative(path: str) -> str:
+    """Return ``path`` or, if it is missing, a sibling with another model extension.
+
+    KiCad does the same: older boards reference ``.wrl`` files while current
+    libraries ship only ``.step`` (and vice versa).
+    """
+    if not path or Path(path).is_file():
+        return path
+    stem, ext = os.path.splitext(path)
+    if ext.lower() not in _MODEL_EXTS:
+        return path
+    for alt in _MODEL_EXTS:
+        if alt != ext.lower() and Path(stem + alt).is_file():
+            return stem + alt
+    return path
 
 
 def _run(pcb_path: str | Path, min_edge_clearance_mm: float) -> dict:
@@ -383,7 +403,7 @@ def mechanical_check(pcb_path: str | Path, min_edge_clearance_mm: float = 0.5) -
 
 
 _OVERLAP_SCRIPT = r"""
-import json, math, re, sys
+import json, math, os, re, sys
 import pcbnew
 
 MM = 1e6
@@ -393,6 +413,15 @@ out = {}
 try:
     board = pcbnew.LoadBoard(p["pcb"])
     model_root = p.get("model_root") or ""
+    if not os.path.isdir(model_root):
+        # The host path may not exist where this interpreter runs (e.g. inside
+        # the KiCad Flatpak sandbox); try the interpreter's own locations.
+        for cand in (os.environ.get("KICAD10_3DMODEL_DIR"),
+                     "/app/extensions/Library/3dmodels",  # Flatpak org.kicad.KiCad
+                     "/usr/share/kicad/3dmodels"):
+            if cand and os.path.isdir(cand):
+                model_root = cand
+                break
     project_dir = p.get("project_dir") or ""
     min_gap = float(p.get("min_gap_mm", 0.0))
     cache = {}
@@ -405,6 +434,13 @@ try:
                 fn = fn.replace(tok, model_root)
         if "${KIPRJMOD}" in fn and project_dir:
             fn = fn.replace("${KIPRJMOD}", project_dir)
+        # Only STEP carries usable geometry here; prefer a STEP sibling of a
+        # VRML reference (older boards point at .wrl, current libraries ship .step).
+        stem, ext = os.path.splitext(fn)
+        if ext.lower() not in (".step", ".stp"):
+            for alt in (".step", ".stp"):
+                if os.path.isfile(stem + alt):
+                    return stem + alt
         return fn
 
     _PT_RE = re.compile(

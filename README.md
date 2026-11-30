@@ -263,6 +263,11 @@ cannot see the host's `/tmp` and its binaries are not on the host `PATH`:
 3. The IPC socket lives at
    `~/.var/app/org.kicad.KiCad/cache/tmp/kicad/api.sock`.
 
+Output and report paths passed to tools (`report_dir`, `output_png`, export
+directories) must also be under `$HOME`. Otherwise `kicad-cli` writes them to
+the sandbox's private `/tmp` and the tool reports `returncode: 0` with
+`exists: false`.
+
 Example (Claude Code, `~/.claude.json` → `mcpServers`; replace `/home/USER`):
 
 ```json

@@ -26,3 +26,17 @@ def test_kicad_pcbnew_env_override(tmp_path, monkeypatch):
 def test_3dmodel_dir_env_override(tmp_path, monkeypatch):
     monkeypatch.setenv("KICAD10_3DMODEL_DIR", str(tmp_path))
     assert mechanical._model_root() == tmp_path
+
+
+def test_3dmodel_wrl_falls_back_to_step(tmp_path, monkeypatch):
+    shapes = tmp_path / "Capacitor_SMD.3dshapes"
+    shapes.mkdir()
+    step = shapes / "C_0805_2012Metric.step"
+    step.write_text("", encoding="utf-8")
+    monkeypatch.setenv("KICAD10_3DMODEL_DIR", str(tmp_path))
+    ref = "${KISYS3DMOD}/Capacitor_SMD.3dshapes/C_0805_2012Metric.wrl"
+    assert mechanical._expand_model(ref) == str(step)
+    # An existing file is returned unchanged, a missing one without sibling too.
+    assert mechanical._model_alternative(str(step)) == str(step)
+    missing = str(shapes / "Nope.wrl")
+    assert mechanical._model_alternative(missing) == missing
