@@ -303,6 +303,75 @@ rules and validation report.
   where supported, plus `confirm=True` where required.
 - Never fabricate ERC/DRC results, component specifications, footprint
   approvals or manufacturing readiness.
+## Linux (native packages and Flatpak)
+
+KiCad paths are auto-detected under `C:\Program Files\KiCad` on Windows. On
+Linux, set them through environment variables in the MCP client config:
+
+| Variable | Used for | Default |
+|---|---|---|
+| `KICAD_CLI` | exports, ERC/DRC, netlists | `kicad-cli` on `PATH` |
+| `KICAD_PYTHON` | file-based PCB editing via `pcbnew` | `python3` on `PATH` (non-Windows) |
+| `KICAD_PCBNEW` | `ipc_open_board` | `pcbnew` on `PATH` |
+| `KICAD_API_SOCKET` | live IPC | `ipc:///tmp/kicad/api.sock` |
+| `KICAD_SYMBOL_DIR`, `KICAD_FOOTPRINT_DIR` | library search | none on Linux |
+| `KICAD10_3DMODEL_DIR` | 3D body overlap check | none on Linux |
+
+**Native packages** (`apt`/`dnf`/`zypper`): `kicad-cli` and a `python3` with
+`pcbnew` are usually on `PATH` already; only the library directories need
+setting, typically `/usr/share/kicad/{symbols,footprints,3dmodels}`.
+
+**Flatpak** (`org.kicad.KiCad`) needs three adjustments, because the sandbox
+cannot see the host's `/tmp` and its binaries are not on the host `PATH`:
+
+1. Host wrappers, e.g. in `~/.local/bin` (`chmod +x` both):
+
+   ```sh
+   # ~/.local/bin/kicad-cli
+   #!/bin/sh
+   exec flatpak run --command=kicad-cli org.kicad.KiCad "$@"
+   ```
+
+   ```sh
+   # ~/.local/bin/kicad-python
+   #!/bin/sh
+   exec flatpak run --command=python3 org.kicad.KiCad "$@"
+   ```
+
+2. `TMPDIR` pointing into `$HOME` (e.g. `~/.cache/kicad-mcp/tmp`), so that the
+   generated `pcbnew` scripts and `kicad-cli` outputs are visible inside the
+   sandbox.
+3. The IPC socket lives at
+   `~/.var/app/org.kicad.KiCad/cache/tmp/kicad/api.sock`.
+
+Example (Claude Code, `~/.claude.json` → `mcpServers`; replace `/home/USER`):
+
+```json
+"kicad": {
+  "type": "stdio",
+  "command": "uvx",
+  "args": ["--from", "git+https://github.com/skfine24/KiCad_MCP.git@main", "kicad-mcp"],
+  "env": {
+    "KICAD_CLI": "/home/USER/.local/bin/kicad-cli",
+    "KICAD_PYTHON": "/home/USER/.local/bin/kicad-python",
+    "KICAD_API_SOCKET": "ipc:///home/USER/.var/app/org.kicad.KiCad/cache/tmp/kicad/api.sock",
+    "TMPDIR": "/home/USER/.cache/kicad-mcp/tmp",
+    "KICAD_SYMBOL_DIR": "/var/lib/flatpak/runtime/org.kicad.KiCad.Library.Symbols/x86_64/stable/active/files/symbols",
+    "KICAD_FOOTPRINT_DIR": "/var/lib/flatpak/runtime/org.kicad.KiCad.Library.Footprints/x86_64/stable/active/files/footprints",
+    "KICAD10_3DMODEL_DIR": "/var/lib/flatpak/runtime/org.kicad.KiCad.Library.Packages3D/x86_64/stable/active/files/3dmodels"
+  }
+}
+```
+
+The library paths assume a system-wide Flatpak install with the
+`org.kicad.KiCad.Library.*` extensions; for a `--user` install replace
+`/var/lib/flatpak` with `~/.local/share/flatpak`. Create the `TMPDIR` directory
+before the first start. To run the test suite, additionally set
+`KICAD_DEMO_DIR` to
+`/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/demos/pic_programmer`.
+
+Not covered on Linux yet: `ipc_open_board` cannot detect an already running
+PCB editor (the check uses `tasklist`), so open the board in KiCad manually.
 
 ## Vendor part search setup
 
