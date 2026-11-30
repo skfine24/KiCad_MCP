@@ -571,7 +571,7 @@ def _netlist_pin_map(schematic_path: str | Path | None) -> dict[str, dict[str, d
     sch = paths.normalize_path(schematic_path)
     if not sch.is_file():
         raise FileNotFoundError(f"schematic not found: {sch}")
-    netlist_path = sch.with_name(f"{sch.stem}-netlist.net")
+    netlist_path = paths.netlist_path_for(sch)
     if not netlist_path.is_file() or netlist_path.stat().st_mtime_ns < sch.stat().st_mtime_ns:
         kicad_cli.export_netlist(sch)
     data = sch_parser.read_netlist(netlist_path)

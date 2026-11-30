@@ -36,6 +36,22 @@ def normalize_path(path: str | Path) -> Path:
     return Path(text).expanduser().resolve()
 
 
+def netlist_path_for(sch_path: str | Path) -> Path:
+    """Where the cached netlist of ``sch_path`` lives.
+
+    Default: ``<stem>-netlist.net`` beside the schematic.  With
+    ``KICAD_MCP_NETLIST_DIR`` set, read-only tools keep it in that directory
+    instead (one subfolder per schematic directory), so the project folder
+    stays untouched.
+    """
+    sch = normalize_path(sch_path)
+    base = os.environ.get("KICAD_MCP_NETLIST_DIR")
+    if base:
+        digest = hashlib.sha1(str(sch.parent).encode("utf-8")).hexdigest()[:12]
+        return Path(base).expanduser() / digest / f"{sch.stem}-netlist.net"
+    return sch.parent / f"{sch.stem}-netlist.net"
+
+
 def is_network_path(path: str | Path) -> bool:
     """True for UNC paths and mapped network drives on Windows."""
     text = str(path)

@@ -255,12 +255,40 @@ def search_symbols(
     return {"query": query, "library": library, "count": len(matches), "symbols": matches}
 
 
-def get_symbol_node(lib_id: str) -> dict:
+def _project_symbol_lib(library: str, base_dir: str | Path | None) -> Path | None:
+    """Resolve ``library`` through the project's sym-lib-table, if any.
+
+    Mirrors ``_project_pretty_dirs``: ``${KIPRJMOD}`` is the directory that
+    holds the table (the schematic's directory or its parent).
+    """
+    if base_dir is None:
+        return None
+    for table_dir in (Path(base_dir), Path(base_dir).parent):
+        table = table_dir / "sym-lib-table"
+        if not table.is_file():
+            continue
+        try:
+            root = sexpr.load_file(table)
+        except Exception:
+            return None
+        for lib in sexpr.get_all(root, "lib"):
+            if str(sexpr.get_value(lib, "name") or "") != library:
+                continue
+            uri = str(sexpr.get_value(lib, "uri") or "")
+            uri = uri.replace("${KIPRJMOD}", str(table_dir)).replace("$(KIPRJMOD)", str(table_dir))
+            candidate = Path(os.path.expandvars(uri)).expanduser()
+            return candidate if candidate.is_file() else None
+        return None
+    return None
+
+
+def get_symbol_node(lib_id: str, base_dir: str | Path | None = None) -> dict:
+    """Load a symbol; ``base_dir`` (the schematic's directory) enables project libraries."""
     if ":" not in lib_id:
         raise ValueError("lib_id must be 'Library:Symbol'")
     library, name = lib_id.split(":", 1)
-    path = None
-    for directory in symbol_dirs():
+    path = _project_symbol_lib(library, base_dir)
+    for directory in [] if path else symbol_dirs():
         candidate = directory / f"{library}.kicad_sym"
         if candidate.is_file():
             path = candidate
@@ -281,8 +309,8 @@ def get_symbol_node(lib_id: str) -> dict:
     }
 
 
-def get_pinout(lib_id: str) -> dict:
-    data = get_symbol_node(lib_id)
+def get_pinout(lib_id: str, base_dir: str | Path | None = None) -> dict:
+    data = get_symbol_node(lib_id, base_dir)
     node = data["node"]
     pins = []
     for child in sexpr.get_all(node, "symbol"):

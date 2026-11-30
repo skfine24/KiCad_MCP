@@ -150,7 +150,7 @@ def _schematic_nets(pcb_path: Path, refresh: bool) -> tuple[list[str], dict]:
         return [], {"available": False, "reason": "no matching .kicad_sch"}
     from . import kicad_cli, sch_parser
 
-    netlist_path = sch_path.parent / f"{sch_path.stem}-netlist.net"
+    netlist_path = paths.netlist_path_for(sch_path)
     exported = False
     if (
         refresh
