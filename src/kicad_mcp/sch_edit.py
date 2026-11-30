@@ -103,6 +103,117 @@ def _set_property(symbol: list, name: str, value: str) -> list:
     return prop
 
 
+def _pinout_from_node(node: list, lib_id: str) -> dict:
+    """Read pins from an embedded ``lib_symbols`` node.
+
+    Placed symbols can reference a project-local library (for example
+    ``pic_programmer:DB9``) that is not installed globally; the schematic's
+    embedded copy is the authoritative definition in that case.
+    """
+    name = (
+        str(node[1])
+        if len(node) > 1 and not isinstance(node[1], list)
+        else lib_id.split(":", 1)[-1]
+    )
+    pins: list[dict] = []
+
+    def add_pins(parent: list, unit, style) -> None:
+        for pin in sexpr.get_all(parent, "pin"):
+            if len(pin) < 3:
+                continue
+            at = sexpr.get_first(pin, "at")
+            length = sexpr.get_value(pin, "length")
+            name_node = sexpr.get_first(pin, "name")
+            number_node = sexpr.get_first(pin, "number")
+            pins.append(
+                {
+                    "number": str(number_node[1]) if number_node and len(number_node) > 1 else None,
+                    "name": str(name_node[1]) if name_node and len(name_node) > 1 else None,
+                    "type": str(pin[1]),
+                    "shape": str(pin[2]),
+                    "unit": unit,
+                    "style": style,
+                    "position_mm": [str(v) for v in at[1:4]] if at else None,
+                    "length_mm": length,
+                }
+            )
+
+    add_pins(node, None, None)
+    for child in sexpr.get_all(node, "symbol"):
+        child_name = str(child[1]) if len(child) > 1 else ""
+        suffix = child_name[len(name) + 1:] if child_name.startswith(name + "_") else ""
+        unit = None
+        style = None
+        if suffix:
+            parts = suffix.split("_")
+            if len(parts) >= 2:
+                try:
+                    unit = int(parts[0])
+                    style = int(parts[1])
+                except ValueError:
+                    pass
+        add_pins(child, unit, style)
+    return {"lib_id": lib_id, "pin_count": len(pins), "pins": pins}
+
+
+def _embedded_pinout(tree: list, lib_id: str) -> dict | None:
+    lib_symbols = sexpr.get_first(tree, "lib_symbols")
+    if lib_symbols is None:
+        return None
+    for node in sexpr.get_all(lib_symbols, "symbol"):
+        if len(node) > 1 and str(node[1]) == lib_id:
+            pinout = _pinout_from_node(node, lib_id)
+            return pinout if pinout["pins"] else None
+    return None
+
+
+def _pin_positions(
+    pinout: dict,
+    x: float,
+    y: float,
+    rotation: float = 0,
+    mirror: str | None = None,
+    unit: int | None = None,
+) -> list[dict]:
+    """Map library pin coordinates to schematic sheet coordinates.
+
+    Library symbols store Y up; the schematic sheet stores Y down.  The
+    placement angle is counter-clockwise on screen, and ``mirror x`` flips
+    top/bottom while ``mirror y`` flips left/right.  Pins from other units are
+    excluded when ``unit`` is given.
+    """
+    import math
+
+    theta = math.radians(float(rotation))
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    result = []
+    for pin in pinout.get("pins") or []:
+        pin_unit = pin.get("unit")
+        if unit is not None and pin_unit is not None and int(pin_unit) != int(unit):
+            continue
+        pos = pin.get("position_mm")
+        if not pos or len(pos) < 2:
+            continue
+        lx, ly = float(pos[0]), float(pos[1])
+        sx, sy = lx, -ly
+        if mirror == "x":
+            sy = -sy
+        elif mirror == "y":
+            sx = -sx
+        rx = sx * cos_t + sy * sin_t
+        ry = -sx * sin_t + sy * cos_t
+        result.append(
+            {
+                "number": pin.get("number"),
+                "name": pin.get("name"),
+                "type": pin.get("type"),
+                "lib_position_mm": [lx, ly],
+                "position_mm": [round(x + rx, 4), round(y + ry, 4)],
+            }
+        )
+    return result
+
+
 def _save(
     sch: Path,
     tree: list,
@@ -143,14 +254,7 @@ def sch_revision(sch_path: str | Path) -> dict:
     return paths.file_revision(sch)
 
 
-def sch_add_wire(
-    sch_path: str | Path,
-    points: list[list[float]],
-    backup: bool = True,
-    dry_run: bool = False,
-    expected_revision: str | None = None,
-) -> dict:
-    sch, tree = _load(sch_path)
+def _add_wire_nodes(tree: list, points: list[list[float]]) -> list[str]:
     if not isinstance(points, list) or len(points) < 2:
         raise ValueError("points must contain at least 2 [x, y] pairs")
     uuids = []
@@ -167,26 +271,20 @@ def sch_add_wire(
         ]
         _insert_node(tree, node)
         uuids.append(token)
-    result = _save(sch, tree, backup, dry_run, expected_revision)
-    result.update({"segments": len(uuids), "uuids": uuids})
-    return result
+    return uuids
 
 
-def sch_add_label(
-    sch_path: str | Path,
+def _add_label_node(
+    tree: list,
     text: str,
     x: float,
     y: float,
     kind: str = "local",
     rotation: float = 0,
     shape: str = "input",
-    backup: bool = True,
-    dry_run: bool = False,
-    expected_revision: str | None = None,
-) -> dict:
+) -> str:
     if kind not in _KIND_TAGS:
         raise ValueError("kind must be local, global or hierarchical")
-    sch, tree = _load(sch_path)
     token = _new_uuid()
     tag = _KIND_TAGS[kind]
     node = [tag, _q(text)]
@@ -204,6 +302,44 @@ def sch_add_label(
         ]
     )
     _insert_node(tree, node)
+    return token
+
+
+def _add_no_connect_node(tree: list, x: float, y: float) -> str:
+    token = _new_uuid()
+    node = ["no_connect", ["at", str(float(x)), str(float(y))], ["uuid", _q(token)]]
+    _insert_node(tree, node)
+    return token
+
+
+def sch_add_wire(
+    sch_path: str | Path,
+    points: list[list[float]],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    sch, tree = _load(sch_path)
+    uuids = _add_wire_nodes(tree, points)
+    result = _save(sch, tree, backup, dry_run, expected_revision)
+    result.update({"segments": len(uuids), "uuids": uuids})
+    return result
+
+
+def sch_add_label(
+    sch_path: str | Path,
+    text: str,
+    x: float,
+    y: float,
+    kind: str = "local",
+    rotation: float = 0,
+    shape: str = "input",
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    sch, tree = _load(sch_path)
+    token = _add_label_node(tree, text, x, y, kind=kind, rotation=rotation, shape=shape)
     result = _save(sch, tree, backup, dry_run, expected_revision)
     result.update({"kind": kind, "text": text, "uuid": token})
     return result
@@ -218,9 +354,7 @@ def sch_add_no_connect(
     expected_revision: str | None = None,
 ) -> dict:
     sch, tree = _load(sch_path)
-    token = _new_uuid()
-    node = ["no_connect", ["at", str(float(x)), str(float(y))], ["uuid", _q(token)]]
-    _insert_node(tree, node)
+    token = _add_no_connect_node(tree, x, y)
     result = _save(sch, tree, backup, dry_run, expected_revision)
     result.update({"at_mm": [float(x), float(y)], "uuid": token})
     return result
@@ -292,8 +426,8 @@ def sch_set_properties(
     return result
 
 
-def sch_add_symbol(
-    sch_path: str | Path,
+def _add_symbol_node(
+    tree: list,
     lib_id: str,
     ref: str,
     value: str,
@@ -304,11 +438,8 @@ def sch_add_symbol(
     mirror: str | None = None,
     footprint: str | None = None,
     dnp: bool = False,
-    backup: bool = True,
-    dry_run: bool = False,
-    expected_revision: str | None = None,
 ) -> dict:
-    sch, tree = _load(sch_path)
+    """Insert a symbol instance into the parsed tree and return its metadata."""
     if ":" not in lib_id:
         raise ValueError("lib_id must be 'Library:Symbol'")
     lib_symbols = sexpr.get_first(tree, "lib_symbols")
@@ -326,8 +457,13 @@ def sch_add_symbol(
         data = library.get_symbol_node(lib_id)
         lib_symbols.append(data["node"])
         lib_symbol_added = True
+        embedded = data["node"]
+    else:
+        embedded = existing
 
-    pinout = library.get_pinout(lib_id)
+    pinout = _pinout_from_node(embedded, lib_id)
+    if not pinout["pins"]:
+        pinout = library.get_pinout(lib_id)
     project_name, root_path = _project_context(tree)
     token = _new_uuid()
     instance = [
@@ -403,20 +539,155 @@ def sch_add_symbol(
         ]
     )
     _insert_node(tree, instance)
-    result = _save(sch, tree, backup, dry_run, expected_revision)
-    result.update(
-        {
-            "uuid": token,
-            "lib_id": lib_id,
-            "ref": ref,
-            "value": value,
-            "unit": int(unit),
-            "lib_symbol_added": lib_symbol_added,
-            "pin_count": len(pinout["pins"]),
-        }
+    return {
+        "uuid": token,
+        "lib_id": lib_id,
+        "ref": ref,
+        "value": value,
+        "unit": int(unit),
+        "lib_symbol_added": lib_symbol_added,
+        "pin_count": len(pinout["pins"]),
+        "pins": _pin_positions(pinout, x, y, rotation, mirror, unit=unit),
+    }
+
+
+def sch_add_symbol(
+    sch_path: str | Path,
+    lib_id: str,
+    ref: str,
+    value: str,
+    x: float,
+    y: float,
+    rotation: float = 0,
+    unit: int = 1,
+    mirror: str | None = None,
+    footprint: str | None = None,
+    dnp: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    sch, tree = _load(sch_path)
+    info = _add_symbol_node(
+        tree, lib_id, ref, value, x, y,
+        rotation=rotation, unit=unit, mirror=mirror,
+        footprint=footprint, dnp=dnp,
     )
+    result = _save(sch, tree, backup, dry_run, expected_revision)
+    result.update(info)
     return result
 
+
+def sch_get_symbol_pins(sch_path: str | Path, ref: str) -> dict:
+    """Return the sheet position of every pin of a placed symbol.
+
+    The positions are derived from the library pin coordinates, the symbol's
+    ``at`` placement and its mirror flag, so they can be used directly for
+    wires, labels and no-connects.
+    """
+    _sch, tree = _load(sch_path)
+    symbol = _find_symbol(tree, ref)
+    lib_id_node = sexpr.get_first(symbol, "lib_id")
+    if not lib_id_node or len(lib_id_node) < 2:
+        raise ValueError(f"symbol has no lib_id: {ref}")
+    lib_id = str(lib_id_node[1])
+    at = sexpr.get_first(symbol, "at")
+    if not at or len(at) < 3:
+        raise ValueError(f"symbol has no placement: {ref}")
+    x, y = float(at[1]), float(at[2])
+    rotation = float(at[3]) if len(at) > 3 else 0.0
+    mirror_node = sexpr.get_first(symbol, "mirror")
+    mirror = str(mirror_node[1]) if mirror_node and len(mirror_node) > 1 else None
+    unit_node = sexpr.get_first(symbol, "unit")
+    unit = int(unit_node[1]) if unit_node and len(unit_node) > 1 else 1
+    pinout = _embedded_pinout(tree, lib_id)
+    if pinout is None:
+        pinout = library.get_pinout(lib_id)
+    pins = _pin_positions(pinout, x, y, rotation, mirror, unit=unit)
+    return {
+        "ref": ref,
+        "lib_id": lib_id,
+        "position_mm": [x, y],
+        "rotation_deg": rotation,
+        "mirror": mirror,
+        "unit": unit,
+        "pin_count": len(pins),
+        "pins": pins,
+    }
+
+
+def sch_batch(
+    sch_path: str | Path,
+    operations: list[dict],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Apply several schematic edits in one load/save.
+
+    Operation kinds: add_symbol, add_wire, add_label, add_no_connect,
+    set_value, set_property and set_properties.  A failure on any operation
+    aborts the whole batch before the file is written.
+    """
+    if not isinstance(operations, list) or not operations:
+        raise ValueError("operations must be a non-empty list")
+    sch, tree = _load(sch_path)
+    applied: list[dict] = []
+    for op in operations:
+        kind = str(op.get("kind") or "")
+        if kind == "add_symbol":
+            info = _add_symbol_node(
+                tree,
+                str(op["lib_id"]),
+                str(op["ref"]),
+                str(op.get("value", "")),
+                float(op["x"]),
+                float(op["y"]),
+                rotation=float(op.get("rotation", 0)),
+                unit=int(op.get("unit", 1)),
+                mirror=op.get("mirror"),
+                footprint=op.get("footprint"),
+                dnp=bool(op.get("dnp", False)),
+            )
+            applied.append({"kind": kind, **info})
+        elif kind == "add_wire":
+            uuids = _add_wire_nodes(tree, op["points"])
+            applied.append({"kind": kind, "segments": len(uuids), "uuids": uuids})
+        elif kind == "add_label":
+            token = _add_label_node(
+                tree,
+                str(op["text"]),
+                float(op["x"]),
+                float(op["y"]),
+                kind=str(op.get("label_kind", op.get("label_type", "local"))),
+                rotation=float(op.get("rotation", 0)),
+                shape=str(op.get("shape", "input")),
+            )
+            applied.append({"kind": kind, "text": op["text"], "uuid": token})
+        elif kind == "add_no_connect":
+            token = _add_no_connect_node(tree, float(op["x"]), float(op["y"]))
+            applied.append({"kind": kind, "at_mm": [float(op["x"]), float(op["y"])], "uuid": token})
+        elif kind == "set_value":
+            symbol = _find_symbol(tree, str(op["ref"]))
+            _set_property(symbol, "Value", str(op["value"]))
+            applied.append({"kind": kind, "ref": op["ref"], "value": op["value"]})
+        elif kind == "set_property":
+            symbol = _find_symbol(tree, str(op["ref"]))
+            _set_property(symbol, str(op["name"]), str(op["value"]))
+            applied.append({"kind": kind, "ref": op["ref"], "property": op["name"]})
+        elif kind == "set_properties":
+            symbol = _find_symbol(tree, str(op["ref"]))
+            properties = op.get("properties") or {}
+            if not isinstance(properties, dict) or not properties:
+                raise ValueError(f"set_properties for {op['ref']} needs a non-empty properties dict")
+            for name, value in properties.items():
+                _set_property(symbol, str(name), str(value))
+            applied.append({"kind": kind, "ref": op["ref"], "properties": sorted(str(n) for n in properties)})
+        else:
+            raise ValueError(f"unknown_operation: {kind}")
+    result = _save(sch, tree, backup, dry_run, expected_revision)
+    result.update({"operations": len(applied), "applied": applied})
+    return result
 
 def _find_parent(root, target):
     if not isinstance(root, list):

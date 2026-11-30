@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .http import RateLimitedSession
-from .sites import devicemart, digikey, icmart
+from .sites import digikey, icmart
 
 
 def _to_int(value: Any, default: int = 1) -> int:
@@ -149,101 +149,6 @@ def _icmart_options(
     return options
 
 
-def _devicemart_options(
-    session: RateLimitedSession,
-    item: dict[str, Any],
-    qty: int,
-    limit: int,
-) -> list[dict[str, Any]]:
-    options: list[dict[str, Any]] = []
-    product_no = item.get("devicemart_no") or item.get("devicemart_product_no")
-    if product_no:
-        detail = devicemart.product(session, str(product_no))
-        stock = detail.get("stock")
-        moq = detail.get("moq") or 1
-        multiple = detail.get("order_multiple") or 1
-        order_qty = _order_qty(qty, moq, multiple)
-        unit_price = _price_for_qty(
-            detail.get("discounts"), detail.get("price"), order_qty
-        )
-        subtotal = unit_price * order_qty if unit_price is not None else None
-        available = (
-            bool(detail.get("available"))
-            and stock is not None
-            and stock >= order_qty
-        )
-        note = "Direct DeviceMart product no"
-        if order_qty != qty:
-            note += (
-                f"; order qty adjusted from {qty} to {order_qty} "
-                f"(MOQ {moq}, multiple {multiple})"
-            )
-        options.append(
-            {
-                "site": "devicemart",
-                "id": detail.get("id"),
-                "name": detail.get("name"),
-                "manufacturer": detail.get("manufacturer"),
-                "price": unit_price,
-                "currency": "KRW",
-                "price_vat_included": detail.get("price_vat_included"),
-                "stock": stock,
-                "bom_qty": qty,
-                "order_qty": order_qty,
-                "qty": order_qty,
-                "subtotal": subtotal,
-                "available": available,
-                "moq": moq,
-                "order_multiple": multiple,
-                "url": detail.get("url"),
-                "note": note,
-            }
-        )
-        return options
-
-    query = _item_name(item)
-    search_result = devicemart.search(session, query, limit=max(1, min(limit, 10)))
-    for candidate in search_result.get("items", [])[: max(1, min(limit, 10))]:
-        stock = candidate.get("stock")
-        moq = candidate.get("moq") or 1
-        multiple = candidate.get("order_multiple") or 1
-        order_qty = _order_qty(qty, moq, multiple)
-        unit_price = candidate.get("price")
-        subtotal = unit_price * order_qty if unit_price is not None else None
-        available = (
-            bool(candidate.get("available"))
-            and stock is not None
-            and stock >= order_qty
-        )
-        note = "DeviceMart search match; verify package/MPN"
-        if order_qty != qty:
-            note += (
-                f"; order qty adjusted from {qty} to {order_qty} "
-                f"(MOQ {moq}, multiple {multiple})"
-            )
-        options.append(
-            {
-                "site": "devicemart",
-                "id": candidate.get("id"),
-                "name": candidate.get("name"),
-                "manufacturer": candidate.get("manufacturer"),
-                "price": unit_price,
-                "currency": "KRW",
-                "stock": stock,
-                "bom_qty": qty,
-                "order_qty": order_qty,
-                "qty": order_qty,
-                "subtotal": subtotal,
-                "available": available,
-                "moq": moq,
-                "order_multiple": multiple,
-                "url": candidate.get("url"),
-                "note": note,
-            }
-        )
-    return options
-
-
 def _digikey_price_for_qty(candidate: dict[str, Any], qty: int) -> float | None:
     tiers = candidate.get("price_tiers") or []
     if not tiers:
@@ -363,17 +268,14 @@ def _digikey_options(
 def build_purchase_list(
     items: list[dict[str, Any]],
     ic_session: RateLimitedSession,
-    dm_session: RateLimitedSession,
     site: str = "digikey",
     limit: int = 5,
     include_modules: bool = False,
     dk_session: digikey.DigiKeySession | None = None,
 ) -> dict[str, Any]:
     site = site.lower().strip()
-    if site not in {"digikey", "icmart", "devicemart", "both", "all"}:
-        raise ValueError(
-            "site must be 'digikey', 'icmart', 'devicemart', 'both', or 'all'"
-        )
+    if site not in {"digikey", "icmart", "all"}:
+        raise ValueError("site must be 'digikey', 'icmart', or 'all'")
 
     results: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
@@ -406,17 +308,11 @@ def build_purchase_list(
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"digikey: {exc}")
 
-        if site in {"icmart", "both", "all"}:
+        if site in {"icmart", "all"}:
             try:
                 options.extend(_icmart_options(ic_session, item, qty, limit))
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"icmart: {exc}")
-
-        if site in {"devicemart", "both", "all"}:
-            try:
-                options.extend(_devicemart_options(dm_session, item, qty, limit))
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"devicemart: {exc}")
 
         options.sort(
             key=lambda option: (

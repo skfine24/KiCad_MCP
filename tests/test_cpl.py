@@ -299,3 +299,50 @@ def test_export_cpl_strict_raises_on_bom_mismatch(tmp_path):
     bad_bom.write_text(BOM_TEXT + "\"R9\",\"10k\",\"R_0402\",\"1\",\"\"\n", encoding="utf-8")
     with pytest.raises(RuntimeError):
         cpl.export_cpl(pcb, cpl_path, bom_path=bad_bom, strict=True)
+
+
+THT_NO_ATTR_TEXT = """(kicad_pcb
+  (version 20260206)
+  (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (aux_axis_origin 0 0))
+  (gr_rect (start 0 0) (end 40 30)
+    (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Connector:Test_THT"
+    (layer "F.Cu")
+    (at 10 10)
+    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1))))
+    (property "Value" "Test" (at 0 0 0) (layer "F.Fab")
+      (effects (font (size 1 1))))
+    (pad "1" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1.0)
+      (layers "*.Cu" "*.Mask") (net "GND"))
+  )
+  (footprint "Resistor_SMD:R_0402_1005Metric"
+    (layer "F.Cu")
+    (at 20 10)
+    (property "Reference" "R1" (at 0 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1))))
+    (property "Value" "10k" (at 0 0 0) (layer "F.Fab")
+      (effects (font (size 1 1))))
+    (pad "1" smd roundrect (at -0.5 0) (size 0.6 0.7)
+      (layers "F.Cu" "F.Mask" "F.Paste") (net "VIN"))
+  )
+)
+"""
+
+
+def test_through_hole_detected_from_pads_without_attr(tmp_path):
+    pcb = tmp_path / "tht-no-attr.kicad_pcb"
+    pcb.write_text(THT_NO_ATTR_TEXT, encoding="utf-8")
+    data = cpl._parse_pcb(pcb)
+    by_ref = {fp.reference: fp for fp in data["footprints"]}
+    assert by_ref["J1"].through_hole is True
+    assert by_ref["J1"].smd is False
+    assert by_ref["R1"].through_hole is False
+    assert by_ref["R1"].smd is False

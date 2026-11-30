@@ -133,6 +133,7 @@ def main() -> int:
             "bom_validate_mpn",
             "manufacturing_profile",
             "verify_manufacturing_output",
+            "check_autorouter",
             "doctor",
             "self_test",
         }

@@ -1,3 +1,188 @@
+# 2026-11-30: KiCad MCP server v0.9.6 (tooling improvements + autorouter check)
+
+## Summary
+
+Closed the gaps found while building the airgo_gate V6 boards and added a
+Freerouting readiness check.  The working tree had an unreleased 0.10.1 bump;
+this release renumbers it to **0.9.6** to follow the last git tag `v0.9.5`.
+
+- Autorouter: `check_autorouter` reports the detected JAR version, Java major,
+  readiness and manual install steps.  `autoroute` refuses a JAR older than
+  2.6.0 and a Java runtime older than 25, returning the install guide.
+  A renamed JAR is version-checked from `META-INF/MANIFEST.MF`.
+- Manual install skill: `C:\Users\<user>\.config\opencode\skills\kicad\SKILL.md`
+  documents the Freerouting 2.6.0 JAR download, manual placement, Temurin 25
+  and `check_autorouter` verification.
+- LCSC search filters: `search_lcsc` accepts `catalog_ids`, `package`,
+  `min_stock` and `basic_only`/`basic_parts`; `get_lcsc_part` and
+  `get_lcsc_alternatives` accept `lcsc_id`/`code` aliases, and the
+  alternatives tool filters by package and stock.
+- Board inspection: `get_board_footprint_info`, `get_pad_info`, `list_tracks`
+  and `get_footprint_bbox` read placed footprints, pads, tracks and vias
+  without ad-hoc pcbnew scripts.
+- Bulk PCB editing: `replace_footprints`, `move_footprint`,
+  `set_footprint_attributes`, `set_footprint_lib_id`, `set_via_size`,
+  `clear_routing`, `add_board_text`, `widen_net` and `fix_starved_thermals`
+  run through `pcb_batch` (one load/save, dry-run, expected revision).
+- Schematic: `sch_add_symbol` returns pin sheet positions,
+  `sch_get_symbol_pins` reads them for any placed symbol, and `sch_batch`
+  applies symbol/wire/label/no-connect/property edits in one save.
+- CPL: THT detection now falls back to the pad layer set when the footprint
+  `attr` flag is missing; added explicit `D_SMC`/`D_SMA`/`D_SMB` zero-rotation
+  entries so polarized diodes are no longer flagged as unknown.
+- Net-name handling: pcbnew returns names with a leading sheet-path slash
+  (`/+5V_LED`), while the board file and callers use `+5V_LED`.  `find_net`
+  and every net filter now try both forms, so `add_tracks`/`widen_net` no
+  longer create a duplicate net.
+- Diagnostics: `doctor` reports the registered tool count, critical-tool
+  presence and the full `check_autorouter` result.
+- `get_board_info` adds `tracks_total` (tracks + arcs + vias) to match the
+  `import_ses` count.
+
+## Files Changed
+
+- `src/kicad_mcp/autoroute.py`: `MIN_FREEROUTING_VERSION`, `INSTALL_GUIDE`,
+  `jar_version` (name + manifest), `check_autorouter`, version guards in
+  `autoroute`.
+- `src/kicad_mcp/server.py`: `check_autorouter` tool, new PCB/schematic tools,
+  LCSC filters and aliases, updated docstrings.
+- `src/kicad_mcp/pcb_edit.py`: `_BOARD_QUERY_SCRIPT`, net variant lookup,
+  new batch operations and wrappers, slash-tolerant net filters.
+- `src/kicad_mcp/sch_edit.py`: `_pin_positions`, `_pinout_from_node`,
+  `_embedded_pinout`, `_add_symbol_node`, `sch_get_symbol_pins`, `sch_batch`,
+  shared node helpers.  Pins are read from the schematic's embedded
+  `lib_symbols` first, so project-local symbols work without a global library.
+- `src/kicad_mcp/cpl.py`: pad-based THT fallback, D_SMC/D_SMA/D_SMB rotation
+  entries.
+- `src/kicad_mcp/board_parser.py`: `tracks_total`.
+- `src/kicad_mcp/diagnostics.py`: `mcp_tools` and `freerouting` checks.
+- `tests/test_autoroute.py`: JAR version from name/manifest, readiness,
+  missing/old JAR, and `autoroute` rejection tests.
+- `tests/test_core.py`: board query, tracks_total, bulk PCB dry-run,
+  `sch_get_symbol_pins` and `sch_batch` tests.
+- `tests/test_cpl.py`: THT detection from pads without an `attr` flag.
+- `tests/stdio_test.py`: expected tools include `check_autorouter`.
+- `pyproject.toml`, `src/kicad_mcp/__init__.py`: version 0.9.6.
+- `README.md`: v0.9.6 section, install tags, 121 tools, autorouter check row.
+- `C:\Users\<user>\.config\opencode\skills\kicad\SKILL.md`: new; manual
+  Freerouting installation and autoroute workflow.
+- `log.md`: this entry.
+
+## Reason
+
+The V6 work needed 13 separate `replace_footprint` calls, manual pcbnew
+scripts for footprint attributes/via sizes/board text, repeated fuzzy LCSC
+searches, and a manual Freerouting run.  Freerouting 2.6.0 is not bundled and
+must be installed manually, so the MCP needs a version/readiness check and
+installation guidance instead of failing deep inside the router.
+
+## Root Cause / Gap
+
+- `search_lcsc` did not expose the `catalog_ids` parameter already supported
+  by the LCSC adapter, so a `470uF` query returned ceramic capacitors.
+- `get_footprint_info` reads library footprints, not placed board footprints.
+- `export_cpl` trusted the optional footprint `attr` flag; older footprints
+  with through-hole pads but `attr=0` were emitted into the SMT CPL and then
+  failed the BOM match.
+- `find_net` used `board.FindNet(name)` only; KiCad stores sheet-local nets
+  with a leading slash, so `+5V_LED` resolved to `None` and a new net was
+  created.
+- `autoroute` only discovered the newest JAR and ran it; an older JAR (for
+  example 1.9.0) was not rejected, and there was no install guidance.
+- New tools require an MCP client restart; `doctor` had no registry check.
+
+## Validation
+
+- `.venv\Scripts\python.exe -m pytest -q`: 57 passed (49 existing + 4 tooling
+  + 4 autorouter tests).
+- `uvx ruff check --select E4,E7,E9,F src tests`: only four pre-existing
+  `E741` findings in `ipc.py`; new code clean.
+- `tests/stdio_test.py`: tools/list reports 121 tools; all protocol calls
+  passed.
+- `doctor`: `ok:true`, `tool_count:121`, critical tools present, Freerouting
+  `2.6.0` JAR and Java 25 detected.
+- `check_autorouter`: `ok:true`, `version_ok:true`, `jar_version=2.6.0`,
+  `java_ok:true`, `java_major=25`, install guide present.
+- Sensor V6 schematic: computed pin positions matched 74/74 wire/label/
+  no-connect endpoints.
+- Project-local symbol (`pic_programmer:DB9`) pin lookup uses the embedded
+  `lib_symbols` node; the demo schematic test passes without a global library.
+- Main/sensor V6 PCB dry runs: footprint info, bbox, track listing, attribute
+  update, move, via resize, clear routing, board text, widen net, thermal fix
+  and bulk replace all returned `ok:true`.
+- `add_tracks` on a temporary copy with `net="+5V_LED"` returned
+  `net="/+5V_LED"` (existing net, no duplicate).
+- CPL regression: `export_cpl(origin="lower-left")` produced byte-identical
+  files to the existing main (34 rows) and sensor (14 rows) JLCPCB CPLs.
+
+# 2026-11-30: KiCad MCP server v0.10.1 (Freerouting 2.6.0 autoroute)
+
+## Summary
+
+Added an `autoroute` tool that exports a Specctra DSN, runs the Freerouting
+2.6.0 executable JAR with a Java 25+ runtime, and imports the SES back into the
+board. The JAR is auto-detected from the official KiCad Freerouting plugin
+(`Documents/KiCad/<version>/3rdparty/plugins/app_freerouting_kicad-plugin`),
+with `FREEROUTING_JAR` / `FREEROUTING_JAVA` overrides.
+
+## Files Changed
+
+- `src/kicad_mcp/autoroute.py`: new; JAR/Java discovery, DSN export, Freerouting
+  run, SES import.
+- `src/kicad_mcp/server.py`: imports the module as `freerouting` and exposes the
+  `autoroute` tool (WRITE; confirm required in safe mode).
+- `tests/test_autoroute.py`: new; version sorting, env overrides, command and
+  import flow.
+- `README.md`, `pyproject.toml`, `src/kicad_mcp/__init__.py`: version 0.10.1.
+- `log.md`: this entry.
+
+## Reason
+
+User requested the MCP to use Freerouting 2.6.0 for autorouting; the 1.9.0 JAR
+was used manually for the V6 board and produced a weaker route.
+
+## Validation
+
+- `.venv\Scripts\python.exe -m pytest -q`: 49 passed.
+- `uvx ruff check --select F401,F811,F841 src tests`: All checks passed.
+- `tests/stdio_test.py`: tools/list reports 105 tools; `autoroute` present.
+
+# 2026-11-30: KiCad MCP server v0.10.0 (DeviceMart removal)
+
+## Summary
+
+Removed the DeviceMart adapter and its five tools. www.devicemart.co.kr stopped
+accepting TCP connections from this host: DNS resolves to 211.233.64.227, but
+port 443 is refused/times out, so search, product lookup, BOM purchasing and the
+guest cart could not work.
+
+## Files Changed
+
+- `src/kicad_mcp/parts/sites/devicemart.py`: deleted.
+- `src/kicad_mcp/server.py`: removed the DeviceMart session, `search_devicemart`,
+  `get_devicemart_product`, the guest-cart tools, the `compare_parts` entry, and
+  the `devicemart`/`both` branches in `search_parts`/`get_part`/`bom_purchase_list`.
+- `src/kicad_mcp/parts/purchase.py`: removed `_devicemart_options`, the
+  `dm_session` parameter and the `devicemart`/`both` site options.
+- `src/kicad_mcp/parts/__init__.py`, `parts/sites/__init__.py`: docstrings;
+  removed the DeviceMart cart state helper.
+- `tests/test_parts.py`, `tests/smoke_live_parts.py`: removed DeviceMart tests
+  and smoke calls.
+- `README.md`, `pyproject.toml`, `src/kicad_mcp/__init__.py`: version 0.10.0.
+- `log.md`: this entry.
+
+## Reason
+
+User requested removal after DeviceMart became unreachable (blocked or
+unsearchable). `Test-NetConnection www.devicemart.co.kr:443` returned False;
+HTTP requests failed with ECONNREFUSED/ConnectTimeout.
+
+## Validation
+
+- `.venv\Scripts\python.exe -m pytest -q`: 45 passed.
+- `uvx ruff check --select F401,F811,F841 src tests`: All checks passed.
+- `tests/stdio_test.py`: tools/list reports 104 tools; no DeviceMart tool names.
+
 # 2026-11-23: KiCad MCP server v0.9.2 (multi-layer robustness)
 
 ## Summary

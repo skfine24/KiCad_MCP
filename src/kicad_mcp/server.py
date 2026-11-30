@@ -1,14 +1,16 @@
 import json
 import os
+import re
 from pathlib import Path
 
 from fastmcp import Context, FastMCP
 from fastmcp.resources import ResourceSecurity
 
-from . import board_parser, bom, cpl, diagnostics, ipc, kicad_cli, library, manufacturing, mechanical, parts, paths, pcb_edit, sch_edit, sch_parser, sourcing
+from . import board_parser, bom, cpl, diagnostics, ipc, kicad_cli, library, manufacturing, mechanical, paths, pcb_edit, sch_edit, sch_parser, sourcing
+from . import autoroute as freerouting
 from .parts import purchase
 from .parts.http import RateLimitedSession
-from .parts.sites import devicemart, digikey, icmart, lcsc
+from .parts.sites import digikey, icmart, lcsc
 
 mcp = FastMCP("kicad")
 
@@ -65,10 +67,8 @@ def _require_confirm(confirm: bool, action: str) -> None:
         )
 
 
-# Vendor part search sessions. No network request happens until a tool is called;
-# the DeviceMart guest cart survives restarts via the persisted cookie file.
+# Vendor part search sessions. No network request happens until a tool is called.
 _IC_SESSION: RateLimitedSession = icmart.make_session()
-_DM_SESSION: RateLimitedSession = devicemart.make_session(parts.state_dir())
 _DK_SESSION = digikey.make_session()
 _LC_SESSION: RateLimitedSession = lcsc.make_session()
 
@@ -293,10 +293,44 @@ def sch_add_symbol(
     dry_run: bool = False,
     expected_revision: str | None = None,
 ) -> dict:
-    """Place a symbol from a KiCad library (embeds/flattens the lib_symbols entry)."""
+    """Place a symbol from a KiCad library (embeds/flattens the lib_symbols entry).
+
+    The reply includes ``pins`` with each pin's sheet position so wires and
+    labels can be placed without hand-computing the symbol transform.
+    """
     return sch_edit.sch_add_symbol(
         _resolve(schematic_path), lib_id, ref, value, x, y,
         rotation=rotation, unit=unit, mirror=mirror, footprint=footprint, dnp=dnp,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def sch_get_symbol_pins(schematic_path: str, ref: str) -> dict:
+    """Return every pin of a placed symbol with its sheet position (mm).
+
+    Use this instead of recomputing the library-to-sheet transform; the result
+    accounts for the symbol's placement, rotation, mirror and unit.
+    """
+    return sch_edit.sch_get_symbol_pins(_resolve(schematic_path), ref)
+
+
+@mcp.tool(annotations=WRITE)
+def sch_batch(
+    schematic_path: str,
+    operations: list[dict],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Apply several schematic edits in one load/save.
+
+    Operation kinds: add_symbol, add_wire, add_label, add_no_connect,
+    set_value, set_property and set_properties.  Any failing operation aborts
+    the batch before the file is written.
+    """
+    return sch_edit.sch_batch(
+        _resolve(schematic_path), operations,
         backup=backup, dry_run=dry_run, expected_revision=expected_revision,
     )
 
@@ -1045,6 +1079,43 @@ def get_board_info(
 
 
 @mcp.tool(annotations=READ_ONLY)
+def get_board_footprint_info(pcb_path: str, ref: str) -> dict:
+    """Read a board footprint (not a library footprint): pads, nets, attributes, fields and bbox.
+
+    Use this for a placed reference such as ``R16`` or ``J4``.  For a library
+    footprint definition use ``get_footprint_info``.
+    """
+    return pcb_edit.board_footprint_info(_resolve(pcb_path), ref)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_pad_info(pcb_path: str, ref: str) -> dict:
+    """Read the pads of one placed footprint: number, net, type, size, drill and zone connection."""
+    return pcb_edit.pad_info(_resolve(pcb_path), ref)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def list_tracks(
+    pcb_path: str,
+    net: str | None = None,
+    layer: str | None = None,
+    bbox: list[float] | None = None,
+) -> dict:
+    """List tracks and vias with UUIDs, nets, layers, widths and endpoints.
+
+    ``bbox`` is ``[min_x, min_y, max_x, max_y]`` in mm.  This is the headless
+    counterpart of the IPC item list; it does not need the KiCad GUI.
+    """
+    return pcb_edit.list_tracks(_resolve(pcb_path), net=net, layer=layer, bbox=bbox)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_footprint_bbox(pcb_path: str, ref: str) -> dict:
+    """Read a placed footprint's position, orientation, layer and bounding box."""
+    return pcb_edit.footprint_bbox(_resolve(pcb_path), ref)
+
+
+@mcp.tool(annotations=READ_ONLY)
 def mechanical_check(pcb_path: str, min_edge_clearance_mm: float = 0.5) -> dict:
     """Check courtyards, 3D model presence, edge clearance and connector access.
 
@@ -1235,6 +1306,203 @@ def replace_footprint(
 
 
 @mcp.tool(annotations=WRITE)
+def replace_footprints(
+    pcb_path: str,
+    replacements: list[dict],
+    keep_value: bool = True,
+    transfer_nets: bool = True,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Replace several footprints in one board load/save.
+
+    Each entry is ``{ref, footprint, value?, keep_value?, transfer_nets?}``;
+    footprint accepts 'Library:Footprint' or a .kicad_mod path.
+    """
+    return pcb_edit.replace_footprints(
+        _resolve(pcb_path), replacements,
+        keep_value=keep_value, transfer_nets=transfer_nets,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def move_footprint(
+    pcb_path: str,
+    ref: str,
+    x_mm: float | None = None,
+    y_mm: float | None = None,
+    rotation: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Move and/or rotate a placed footprint.
+
+    Omitted coordinates keep the current value.  ``rotation`` is absolute in
+    degrees (counter-clockwise), not a delta.
+    """
+    return pcb_edit.move_footprint(
+        _resolve(pcb_path), ref, x_mm=x_mm, y_mm=y_mm, rotation=rotation,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def set_footprint_attributes(
+    pcb_path: str,
+    ref: str,
+    attributes: list[str],
+    mode: str = "add",
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add, remove or set footprint attribute flags.
+
+    Attributes: through_hole, smd, exclude_from_pos_files, exclude_from_bom,
+    board_only, dnp.  ``mode`` is add, remove or set.  This is the bulk fix for
+    older footprints whose THT/SMD flag was never written, which otherwise
+    breaks CPL THT filtering and BOM parity.
+    """
+    return pcb_edit.set_footprint_attributes(
+        _resolve(pcb_path), ref, attributes, mode=mode,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def set_footprint_lib_id(
+    pcb_path: str,
+    ref: str,
+    lib_id: str,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Change a placed footprint's library id without touching its geometry or pads."""
+    return pcb_edit.set_footprint_lib_id(
+        _resolve(pcb_path), ref, lib_id,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def set_via_size(
+    pcb_path: str,
+    uuids: list[str] | None = None,
+    net: str | None = None,
+    diameter: float | None = None,
+    drill: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Resize vias by UUID list or by net; diameter/drill are in mm.
+
+    With no UUIDs, every via on ``net`` (or every via when net is omitted) is
+    changed.  Tracks are never modified.
+    """
+    return pcb_edit.set_via_size(
+        _resolve(pcb_path), uuids=uuids, net=net, diameter=diameter, drill=drill,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def clear_routing(
+    pcb_path: str,
+    net: str | None = None,
+    layer: str | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Remove tracks (and vias when no layer filter is given).
+
+    Zones and footprints are left untouched.  With no filter the whole routing
+    is cleared, which is the batch replacement for deleting tracks one by one
+    before a fresh Freerouting pass.
+    """
+    return pcb_edit.clear_routing(
+        _resolve(pcb_path), net=net, layer=layer,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def add_board_text(
+    pcb_path: str,
+    text: str,
+    x_mm: float,
+    y_mm: float,
+    layer: str = "F.SilkS",
+    size_mm: float = 1.0,
+    thickness_mm: float = 0.15,
+    rotation: float = 0.0,
+    mirror: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add board-level text to a silkscreen, fab or copper layer.
+
+    Use this for polarity marks (+/−), connector labels and revision text; it
+    is a PCB_TEXT item, not a footprint field.
+    """
+    return pcb_edit.add_board_text(
+        _resolve(pcb_path), text, x_mm, y_mm, layer=layer,
+        size_mm=size_mm, thickness_mm=thickness_mm, rotation=rotation,
+        mirror=mirror, backup=backup, dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def widen_net(
+    pcb_path: str,
+    net: str,
+    width_mm: float,
+    layer: str | None = None,
+    min_width_mm: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set the width of every track on a net, optionally on one layer.
+
+    ``min_width_mm`` skips tracks already wider than that value so a power
+    widening pass never narrows a fat segment.
+    """
+    return pcb_edit.widen_net(
+        _resolve(pcb_path), net, width_mm, layer=layer,
+        min_width_mm=min_width_mm,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def fix_starved_thermals(
+    pcb_path: str,
+    net: str = "GND",
+    refs: list[str] | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set pads on a net to a full zone connection (no thermal spokes).
+
+    This is the bulk fix for starved GND thermals; every changed pad is
+    reported so the caller can verify the affected footprints.
+    """
+    return pcb_edit.fix_starved_thermals(
+        _resolve(pcb_path), net=net, refs=refs,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
 def place_footprint(
     pcb_path: str,
     footprint: str,
@@ -1318,6 +1586,46 @@ def import_ses(
     return pcb_edit.import_ses(
         _resolve(pcb_path), _resolve(ses_path),
         backup=backup, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def check_autorouter() -> dict:
+    """Check Freerouting 2.6.0+ and Java 25+ readiness with manual install steps.
+
+    Use this before ``autoroute``.  ``ok:false`` means the JAR is missing or
+    older than 2.6.0, or Java is older than 25; follow ``install_guide``.
+    ``autoroute`` refuses to run with an older JAR.
+    """
+    return freerouting.check_autorouter()
+
+
+@mcp.tool(annotations=WRITE)
+def autoroute(
+    pcb_path: str,
+    passes: int = 100,
+    timeout_seconds: float = 600.0,
+    dsn_path: str | None = None,
+    ses_path: str | None = None,
+    backup: bool = True,
+    confirm: bool = False,
+) -> dict:
+    """Route a PCB with Freerouting 2.6.0 and import the SES result.
+
+    Exports a Specctra DSN, runs the Freerouting 2.6.0 executable JAR with a
+    Java 25+ runtime, and imports the SES back into the board. The JAR is
+    auto-detected from the official KiCad Freerouting plugin; override with
+    FREEROUTING_JAR and FREEROUTING_JAVA.  The tool refuses a JAR older than
+    2.6.0 and returns the manual install steps; run ``check_autorouter`` first.
+    """
+    _require_confirm(confirm, "autoroute")
+    return freerouting.autoroute(
+        _resolve(pcb_path),
+        passes=passes,
+        timeout_seconds=timeout_seconds,
+        dsn_path=_resolve(dsn_path) if dsn_path else None,
+        ses_path=_resolve(ses_path) if ses_path else None,
+        backup=backup,
     )
 
 
@@ -1693,36 +2001,26 @@ def ipc_set_active_layer(layer_name: str, timeout_seconds: float = 3.0) -> dict:
 
 @mcp.tool(annotations=READ_ONLY_NET)
 def search_parts(query: str, site: str = "digikey", limit: int = 10) -> dict:
-    """Search vendor sites for parts; site is 'digikey', 'icmart', 'devicemart', 'lcsc', 'both', or 'all'.
+    """Search vendor sites for parts; site is 'digikey', 'icmart', 'lcsc', or 'all'.
 
     DigiKey Korea (default) returns KRW price, stock, MOQ/order multiple and the
-    exact DigiKey product number. 'both' searches IC Mart + DeviceMart; 'all'
-    searches every site (including LCSC) and tolerates a failing site.
+    exact DigiKey product number. 'all' searches every site and tolerates a
+    failing site.
     """
     site = site.lower().strip()
     if site == "digikey":
         return digikey.search(_DK_SESSION, query, limit)
     if site == "icmart":
         return icmart.search(_IC_SESSION, query, limit)
-    if site == "devicemart":
-        return devicemart.search(_DM_SESSION, query, limit)
     if site == "lcsc":
         return lcsc.search(_LC_SESSION, query, limit)
-    if site == "both":
-        return {
-            "icmart": icmart.search(_IC_SESSION, query, limit),
-            "devicemart": devicemart.search(_DM_SESSION, query, limit),
-        }
     if site == "all":
         return {
             "digikey": _safe(digikey.search, _DK_SESSION, query, limit),
             "icmart": _safe(icmart.search, _IC_SESSION, query, limit),
-            "devicemart": _safe(devicemart.search, _DM_SESSION, query, limit),
             "lcsc": _safe(lcsc.search, _LC_SESSION, query, limit),
         }
-    raise ValueError(
-        "site must be 'digikey', 'icmart', 'devicemart', 'lcsc', 'both', or 'all'"
-    )
+    raise ValueError("site must be 'digikey', 'icmart', 'lcsc', or 'all'")
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
@@ -1737,21 +2035,61 @@ def search_icmart(query: str, limit: int = 20) -> dict:
     return icmart.search(_IC_SESSION, query, limit)
 
 
-@mcp.tool(annotations=READ_ONLY_NET)
-def search_devicemart(query: str, limit: int = 10, include_external: bool = False) -> dict:
-    """Search DeviceMart. Returns internal products; optionally external distributor results."""
-    return devicemart.search(_DM_SESSION, query, limit, include_external)
+def _package_key(value: str) -> str:
+    """Normalize a package string to its numeric dimensions.
+
+    LCSC writes ``SMD,D6.3xL7.7mm`` while a caller asks for ``6.3x7.7``;
+    stripping letters and punctuation makes both forms comparable.
+    """
+    return re.sub(r"[^0-9.x]", "", str(value).lower())
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def search_lcsc(query: str, limit: int = 20, page: int = 1) -> dict:
-    """Search LCSC for parts. Returns LCSC part number, MPN, brand, package, USD price tiers, stock, and URL.
+def search_lcsc(
+    query: str,
+    limit: int = 20,
+    page: int = 1,
+    catalog_ids: list[int] | None = None,
+    package: str | None = None,
+    min_stock: int = 0,
+    basic_only: bool = False,
+    basic_parts: list[str] | None = None,
+) -> dict:
+    """Search LCSC for parts with optional catalog/package/stock filters.
 
     The query can be a keyword (e.g. 'ESP32-S3-WROOM-1U'), a value/package
     ('100nF 0805'), or an LCSC part number ('C3013946'). The public LCSC search
     API works without login.
+
+    ``catalog_ids`` restricts the search to LCSC catalogs (for example 1140 =
+    Aluminum Electrolytic Capacitors, 1139 = Aluminum-Polymer Capacitors).
+    ``package``/``min_stock`` filter the returned rows. ``basic_only`` filters
+    to ``basic_parts`` when a JLCPCB Basic list is supplied; the LCSC public API
+    does not expose the JLCPCB Basic/Extended flag itself, so without a list
+    the result carries a ``basic_filter_unavailable`` warning.
     """
-    return lcsc.search(_LC_SESSION, query, limit, page)
+    result = lcsc.search(_LC_SESSION, query, limit, page, catalog_ids=catalog_ids)
+    items = list(result.get("items") or [])
+    if package:
+        needle = _package_key(package)
+        if needle:
+            items = [item for item in items if needle in _package_key(item.get("package") or "")]
+    if min_stock > 0:
+        items = [item for item in items if int(item.get("stock") or 0) >= int(min_stock)]
+    warnings: list[str] = []
+    if basic_only:
+        known = {str(code).strip().upper() for code in (basic_parts or []) if str(code).strip()}
+        if not known:
+            warnings.append(
+                "basic_filter_unavailable: pass basic_parts=[...] with JLCPCB Basic LCSC codes"
+            )
+        else:
+            items = [item for item in items if str(item.get("code") or "").upper() in known]
+    result["items"] = items
+    result["filtered_total"] = len(items)
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
@@ -1774,11 +2112,9 @@ def get_part(product_id: str, site: str = "digikey") -> dict:
         return digikey.product(_DK_SESSION, product_id)
     if site == "icmart":
         return icmart.product(_IC_SESSION, product_id)
-    if site == "devicemart":
-        return devicemart.product(_DM_SESSION, product_id)
     if site == "lcsc":
         return lcsc.product(_LC_SESSION, product_id)
-    raise ValueError("site must be 'digikey', 'icmart', 'devicemart', or 'lcsc'")
+    raise ValueError("site must be 'digikey', 'icmart', or 'lcsc'")
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
@@ -1794,35 +2130,56 @@ def get_icmart_product(product_id: str) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def get_devicemart_product(product_no: str) -> dict:
-    """Get DeviceMart product details: price, VAT price, stock, MOQ, and cart form fields."""
-    return devicemart.product(_DM_SESSION, product_no)
-
-
-@mcp.tool(annotations=READ_ONLY_NET)
-def get_lcsc_part(product_code: str) -> dict:
+def get_lcsc_part(
+    product_code: str | None = None,
+    lcsc_id: str | None = None,
+    code: str | None = None,
+) -> dict:
     """Get LCSC product details by LCSC part number (e.g. 'C3013946') or product URL.
 
-    Returns MPN, manufacturer, package, USD price tiers, stock, MOQ/pack size,
+    ``product_code``, ``lcsc_id`` and ``code`` are accepted aliases. Returns
+    MPN, manufacturer, package, USD price tiers, stock, MOQ/pack size,
     parameters, datasheet URL, and images.
     """
-    return lcsc.product(_LC_SESSION, product_code)
+    value = product_code or lcsc_id or code
+    if not value:
+        raise ValueError("product_code (or lcsc_id/code) is required")
+    return lcsc.product(_LC_SESSION, value)
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def get_lcsc_alternatives(product_code: str, limit: int = 10) -> dict:
-    """Return LCSC's alternative-part list for an LCSC part number or product URL."""
-    return lcsc.alternatives(_LC_SESSION, product_code, limit)
+def get_lcsc_alternatives(
+    product_code: str | None = None,
+    lcsc_id: str | None = None,
+    code: str | None = None,
+    limit: int = 10,
+    package: str | None = None,
+    min_stock: int = 0,
+) -> dict:
+    """Return LCSC's alternative-part list with optional package/stock filters."""
+    value = product_code or lcsc_id or code
+    if not value:
+        raise ValueError("product_code (or lcsc_id/code) is required")
+    result = lcsc.alternatives(_LC_SESSION, value, limit)
+    items = list(result.get("items") or [])
+    if package:
+        needle = _package_key(package)
+        if needle:
+            items = [item for item in items if needle in _package_key(item.get("package") or "")]
+    if min_stock > 0:
+        items = [item for item in items if int(item.get("stock") or 0) >= int(min_stock)]
+    result["items"] = items
+    result["filtered_total"] = len(items)
+    return result
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
 def compare_parts(query: str, limit: int = 5) -> dict:
-    """Search DigiKey, IC Mart, DeviceMart, and LCSC and return side-by-side results."""
+    """Search DigiKey, IC Mart, and LCSC and return side-by-side results."""
     return {
         "query": query,
         "digikey": _safe(digikey.search, _DK_SESSION, query, limit),
         "icmart": _safe(icmart.search, _IC_SESSION, query, limit),
-        "devicemart": _safe(devicemart.search, _DM_SESSION, query, limit),
         "lcsc": _safe(lcsc.search, _LC_SESSION, query, limit),
     }
 
@@ -1837,16 +2194,15 @@ def bom_purchase_list(
     """Build a purchase list from BOM items using DigiKey by default.
 
     Each item may contain name/value/mpn, qty, optional digikey_product_number,
-    digikey_pn, digikey_mpn, icmart_id, and devicemart_no. site is 'digikey',
-    'icmart', 'devicemart', 'both', or 'all'. Returns per-item purchase options
-    with availability, price, stock, URL, and a recommended option. Modules
-    (Pico, VL53L0X/L1X/L5CX, TTP223 module, WS2812B strip) are excluded from the
-    purchase BOM by default; set include_modules=True to include them.
+    digikey_pn, digikey_mpn, and icmart_id. site is 'digikey', 'icmart', or
+    'all'. Returns per-item purchase options with availability, price, stock,
+    URL, and a recommended option. Modules (Pico, VL53L0X/L1X/L5CX, TTP223
+    module, WS2812B strip) are excluded from the purchase BOM by default; set
+    include_modules=True to include them.
     """
     return purchase.build_purchase_list(
         items,
         _IC_SESSION,
-        _DM_SESSION,
         site,
         limit,
         include_modules,
@@ -1890,7 +2246,6 @@ def check_digikey_bom(items: list[dict], limit: int = 3, include_modules: bool =
     result = purchase.build_purchase_list(
         items,
         _IC_SESSION,
-        _DM_SESSION,
         "digikey",
         limit,
         include_modules,
@@ -1912,28 +2267,6 @@ def check_digikey_bom(items: list[dict], limit: int = 3, include_modules: bool =
         ],
         "excluded": result["excluded"],
     }
-
-
-@mcp.tool(annotations=WRITE_NET)
-def add_to_cart_devicemart(product_no: str, qty: int, confirm: bool = False) -> dict:
-    """Add a DeviceMart product to the guest cart. Requires confirm=True.
-
-    No login is required. Checkout/payment is not performed. The returned cart
-    URL can be opened for manual checkout.
-    """
-    return devicemart.add_to_cart(_DM_SESSION, product_no, qty, confirm)
-
-
-@mcp.tool(annotations=READ_ONLY_NET)
-def get_devicemart_cart() -> dict:
-    """Read the current DeviceMart guest cart items and count."""
-    return devicemart.cart(_DM_SESSION)
-
-
-@mcp.tool(annotations=WRITE_NET)
-def remove_from_cart_devicemart(cart_option_seq: str, confirm: bool = False) -> dict:
-    """Remove one item from the DeviceMart guest cart. Requires confirm=True."""
-    return devicemart.remove_from_cart(_DM_SESSION, cart_option_seq, confirm)
 
 
 @mcp.resource("kicad://board")

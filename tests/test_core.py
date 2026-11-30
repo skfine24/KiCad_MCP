@@ -176,6 +176,71 @@ def test_library_search_and_pinout():
     assert footprints["count"] >= 1
 
 
+def test_board_query_and_tracks_total():
+    data = board_parser.read_board(PCB)
+    stats = data["stats"]
+    assert stats["tracks_total"] == stats["tracks"] + stats["arcs"] + stats["vias"]
+    ref = data["footprints"][0]["reference"]
+    info = pcb_edit.board_footprint_info(PCB, ref)
+    assert info["reference"] == ref
+    assert info["pads"]
+    assert info["lib_id"]
+    pads = pcb_edit.pad_info(PCB, ref)
+    assert pads["reference"] == ref
+    assert pads["pads"]
+    bbox = pcb_edit.footprint_bbox(PCB, ref)
+    assert len(bbox["bbox_mm"]) == 4
+    tracks = pcb_edit.list_tracks(PCB, net=data["nets"][0])
+    assert tracks["track_count"] >= 0
+    assert tracks["via_count"] >= 0
+
+
+def test_bulk_pcb_edit_dry_run():
+    data = board_parser.read_board(PCB)
+    info = pcb_edit.board_footprint_info(PCB, data["footprints"][0]["reference"])
+    ref = info["reference"]
+    lib_id = info["lib_id"]
+    net = data["nets"][0]
+    assert pcb_edit.move_footprint(PCB, ref, x_mm=1.0, dry_run=True)["ok"]
+    assert pcb_edit.set_footprint_attributes(PCB, ref, ["through_hole"], dry_run=True)["ok"]
+    assert pcb_edit.set_footprint_lib_id(PCB, ref, lib_id, dry_run=True)["ok"]
+    assert pcb_edit.add_board_text(PCB, "+", 1.0, 1.0, dry_run=True)["ok"]
+    assert pcb_edit.clear_routing(PCB, net=net, dry_run=True)["ok"]
+    assert pcb_edit.fix_starved_thermals(PCB, net="GND", dry_run=True)["ok"]
+    assert pcb_edit.widen_net(PCB, net, 0.5, dry_run=True)["ok"]
+    assert pcb_edit.set_via_size(PCB, net=net, diameter=0.8, drill=0.4, dry_run=True)["ok"]
+    assert pcb_edit.replace_footprints(
+        PCB, [{"ref": ref, "footprint": lib_id}], dry_run=True
+    )["ok"]
+
+
+def test_sch_pins_and_batch_dry_run():
+    before = sch_parser.read_schematic(SCH)
+    ref = before["components"][0]["reference"]
+    pins = sch_edit.sch_get_symbol_pins(SCH, ref)
+    assert pins["pin_count"] == len(pins["pins"])
+    assert pins["pin_count"] > 0
+    result = sch_edit.sch_batch(
+        SCH,
+        [
+            {
+                "kind": "add_symbol",
+                "lib_id": "Device:R",
+                "ref": "R99",
+                "value": "10k",
+                "x": 150.0,
+                "y": 80.0,
+            },
+            {"kind": "add_wire", "points": [[150.0, 76.19], [160.0, 76.19]]},
+            {"kind": "add_label", "text": "MCP_TEST_NET", "x": 160.0, "y": 76.19},
+            {"kind": "set_property", "ref": ref, "name": "LCSC", "value": "C25804"},
+        ],
+        dry_run=True,
+    )
+    assert result["operations"] == 4
+    assert result["applied"][0]["pins"]
+
+
 def test_mechanical_checks():
     courtyards = mechanical.check_courtyard(PCB)
     assert courtyards["ok"]

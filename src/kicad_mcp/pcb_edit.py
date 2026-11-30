@@ -58,7 +58,12 @@ def _layer(name):
 
 try:
     board = pcbnew.LoadBoard(p["pcb"])
-    net = board.FindNet(p["net"])
+    net = None
+    _raw = p["net"]
+    for _candidate in (_raw, _raw.lstrip("/"), "/" + _raw.lstrip("/")):
+        net = board.FindNet(_candidate)
+        if net is not None:
+            break
     if net is None:
         names = set()
         for t in board.GetTracks():
@@ -111,7 +116,12 @@ out = {}
 
 try:
     board = pcbnew.LoadBoard(p["pcb"])
-    net = board.FindNet(p["net"])
+    net = None
+    _raw = p["net"]
+    for _candidate in (_raw, _raw.lstrip("/"), "/" + _raw.lstrip("/")):
+        net = board.FindNet(_candidate)
+        if net is not None:
+            break
     if net is None:
         names = set()
         for t in board.GetTracks():
@@ -137,6 +147,202 @@ except Exception as exc:
     out = {"error": "exception", "message": "{}: {}".format(type(exc).__name__, exc)}
 print(json.dumps(out))
 """
+
+_BOARD_QUERY_SCRIPT = r"""
+import json, sys
+import pcbnew
+
+MM = 1e6
+p = json.load(open(sys.argv[1], encoding="utf-8"))
+out = {}
+try:
+    board = pcbnew.LoadBoard(p["pcb"])
+    kind = p.get("kind")
+
+    def layer_name(layer):
+        try:
+            return pcbnew.LayerName(layer)
+        except Exception:
+            return str(layer)
+
+    def layer_id(name):
+        try:
+            return pcbnew.GetLayer(name)
+        except Exception:
+            return None
+
+    def attr_info(fp):
+        value = fp.GetAttributes()
+        flags = []
+        for name, flag in (
+            ("through_hole", getattr(pcbnew, "FP_THROUGH_HOLE", 0)),
+            ("smd", getattr(pcbnew, "FP_SMD", 0)),
+            ("exclude_from_pos_files", getattr(pcbnew, "FP_EXCLUDE_FROM_POS_FILES", 0)),
+            ("exclude_from_bom", getattr(pcbnew, "FP_EXCLUDE_FROM_BOM", 0)),
+            ("board_only", getattr(pcbnew, "FP_BOARD_ONLY", 0)),
+            ("dnp", getattr(pcbnew, "FP_DNP", 0)),
+        ):
+            if flag and (value & flag):
+                flags.append(name)
+        return value, flags
+
+    def pad_type(pad):
+        attr = pad.GetAttribute()
+        names = {
+            getattr(pcbnew, "PAD_ATTRIB_PTH", -1): "through_hole",
+            getattr(pcbnew, "PAD_ATTRIB_SMD", -1): "smd",
+            getattr(pcbnew, "PAD_ATTRIB_NPTH", -1): "npth",
+            getattr(pcbnew, "PAD_ATTRIB_CONN", -1): "conn",
+        }
+        return names.get(attr, str(attr))
+
+    def zone_conn(pad):
+        mode = pad.GetLocalZoneConnection()
+        names = {
+            getattr(pcbnew, "ZONE_CONNECTION_INHERITED", -1): "inherited",
+            getattr(pcbnew, "ZONE_CONNECTION_NONE", -1): "none",
+            getattr(pcbnew, "ZONE_CONNECTION_THERMAL", -1): "thermal",
+            getattr(pcbnew, "ZONE_CONNECTION_FULL", -1): "full",
+        }
+        return names.get(mode, str(mode))
+
+    def pad_dict(pad):
+        pos = pad.GetPosition()
+        sz = pad.GetSize()
+        drill = pad.GetDrillSize()
+        bb = pad.GetBoundingBox()
+        layers = [layer_name(l) for l in pad.GetLayerSet().Seq()]
+        try:
+            pin_function = pad.GetPinFunction() or ""
+        except Exception:
+            pin_function = ""
+        return {
+            "number": str(pad.GetNumber()),
+            "net": pad.GetNetname(),
+            "type": pad_type(pad),
+            "position_mm": [round(pos.x / MM, 4), round(pos.y / MM, 4)],
+            "size_mm": [round(sz.x / MM, 4), round(sz.y / MM, 4)],
+            "drill_mm": [round(drill.x / MM, 4), round(drill.y / MM, 4)],
+            "layers": layers,
+            "zone_connection": zone_conn(pad),
+            "pin_function": pin_function,
+            "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
+                        round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
+        }
+
+    def fp_dict(fp):
+        pos = fp.GetPosition()
+        bb = fp.GetBoundingBox(False, False)
+        attrs, flags = attr_info(fp)
+        fields = {}
+        for name in ("Reference", "Value", "LCSC", "LCSC Part", "MPN",
+                     "Manufacturer", "Supplier", "Supplier Part", "Stock", "Datasheet"):
+            try:
+                fields[name] = fp.GetFieldText(name)
+            except Exception:
+                fields[name] = ""
+        return {
+            "reference": fp.GetReference(),
+            "lib_id": fp.GetFPIDAsString(),
+            "value": fp.GetValue(),
+            "layer": fp.GetLayerName(),
+            "position_mm": [round(pos.x / MM, 4), round(pos.y / MM, 4)],
+            "orientation_deg": fp.GetOrientationDegrees(),
+            "attributes": attrs,
+            "attribute_flags": flags,
+            "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
+                        round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
+            "fields": fields,
+            "pads": [pad_dict(pad) for pad in fp.Pads()],
+        }
+
+    def in_bbox(item, box):
+        if not box:
+            return True
+        bb = item.GetBoundingBox()
+        return not (
+            bb.GetRight() < box[0] * MM
+            or bb.GetLeft() > box[2] * MM
+            or bb.GetBottom() < box[1] * MM
+            or bb.GetTop() > box[3] * MM
+        )
+
+    if kind == "footprint":
+        fp = board.FindFootprintByReference(p["ref"])
+        if fp is None:
+            out = {"error": "footprint_not_found", "ref": p["ref"]}
+        else:
+            out = fp_dict(fp)
+    elif kind == "pads":
+        fp = board.FindFootprintByReference(p["ref"])
+        if fp is None:
+            out = {"error": "footprint_not_found", "ref": p["ref"]}
+        else:
+            out = {"reference": fp.GetReference(), "pads": [pad_dict(pad) for pad in fp.Pads()]}
+    elif kind == "bbox":
+        fp = board.FindFootprintByReference(p["ref"])
+        if fp is None:
+            out = {"error": "footprint_not_found", "ref": p["ref"]}
+        else:
+            bb = fp.GetBoundingBox(False, False)
+            out = {
+                "reference": fp.GetReference(),
+                "position_mm": [round(fp.GetPosition().x / MM, 4), round(fp.GetPosition().y / MM, 4)],
+                "orientation_deg": fp.GetOrientationDegrees(),
+                "layer": fp.GetLayerName(),
+                "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
+                            round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
+            }
+    elif kind == "tracks":
+        net = p.get("net")
+        layer = p.get("layer")
+        box = p.get("bbox")
+        tracks = []
+        vias = []
+        for item in board.GetTracks():
+            if net and item.GetNetname() != net and item.GetNetname().lstrip("/") != net.lstrip("/"):
+                continue
+            if isinstance(item, pcbnew.PCB_VIA):
+                if layer and not item.GetLayerSet().Contains(layer_id(layer)):
+                    continue
+                if not in_bbox(item, box):
+                    continue
+                pos = item.GetPosition()
+                vias.append({
+                    "uuid": item.m_Uuid.AsString(),
+                    "net": item.GetNetname(),
+                    "position_mm": [round(pos.x / MM, 4), round(pos.y / MM, 4)],
+                    "diameter_mm": round(item.GetFrontWidth() / MM, 4),
+                    "drill_mm": round(item.GetDrillValue() / MM, 4),
+                    "layers": [layer_name(l) for l in item.GetLayerSet().Seq()],
+                })
+                continue
+            if layer and item.GetLayerName() != layer:
+                continue
+            if not in_bbox(item, box):
+                continue
+            start, end = item.GetStart(), item.GetEnd()
+            tracks.append({
+                "uuid": item.m_Uuid.AsString(),
+                "net": item.GetNetname(),
+                "layer": item.GetLayerName(),
+                "width_mm": round(item.GetWidth() / MM, 4),
+                "start_mm": [round(start.x / MM, 4), round(start.y / MM, 4)],
+                "end_mm": [round(end.x / MM, 4), round(end.y / MM, 4)],
+            })
+        out = {
+            "tracks": tracks,
+            "vias": vias,
+            "track_count": len(tracks),
+            "via_count": len(vias),
+        }
+    else:
+        out = {"error": "bad_kind", "kind": kind}
+except Exception as exc:
+    out = {"error": "exception", "message": "{}: {}".format(type(exc).__name__, exc)}
+print(json.dumps(out))
+"""
+
 
 _DSN_EXPORT_SCRIPT = r"""
 import json, sys
@@ -229,7 +435,7 @@ try:
                 "hw": t.GetWidth(pcbnew.F_Cu) / 2.0 / MM,
                 "net": t.GetNetname(),
             })
-    items = [i for i in (pads + vias + tracks) if i["net"] == net_name]
+    items = [i for i in (pads + vias + tracks) if str(i["net"]).lstrip("/") == str(net_name).lstrip("/")]
 
     islands = []
     copper_lids = [lid for lid in range(32) if pcbnew.IsCopperLayer(lid)]
@@ -517,14 +723,31 @@ def layer_set(names):
 
 _NEW_NETS = {}
 
+def _net_candidates(name):
+    value = str(name)
+    if value.startswith("/"):
+        return [value, value[1:]]
+    return [value, "/" + value]
+
+
+def net_matches(value, wanted):
+    # Compare net names with or without KiCad's leading sheet-path slash.
+    if not wanted:
+        return True
+    left, right = str(value), str(wanted)
+    return left == right or left.lstrip("/") == right.lstrip("/")
+
+
 def find_net(name):
-    net = board.FindNet(name)
-    if net is None:
-        if name in _NEW_NETS:
-            return _NEW_NETS[name]
-        net = pcbnew.NETINFO_ITEM(board, name)
-        board.Add(net)
-        _NEW_NETS[name] = net
+    for candidate in _net_candidates(name):
+        net = board.FindNet(candidate)
+        if net is not None:
+            return net
+    if name in _NEW_NETS:
+        return _NEW_NETS[name]
+    net = pcbnew.NETINFO_ITEM(board, name)
+    board.Add(net)
+    _NEW_NETS[name] = net
     return net
 
 
@@ -732,7 +955,7 @@ def apply(op):
                 if uid not in uuids:
                     continue
             else:
-                if net_filter and item.GetNetname() != net_filter:
+                if not net_matches(item.GetNetname(), net_filter):
                     continue
                 if layer_filter and isinstance(item, pcbnew.PCB_TRACK) and item.GetLayerName() != layer_filter:
                     continue
@@ -795,7 +1018,7 @@ def apply(op):
         min_area = int(mm(op.get("min_area_mm2", 1.0)) * MM)
         touched = 0
         for zone in board.Zones():
-            if net_name and zone.GetNetname() != net_name:
+            if not net_matches(zone.GetNetname(), net_name):
                 continue
             zone.SetIslandRemovalMode(mode)
             zone.SetMinIslandArea(min_area)
@@ -809,6 +1032,180 @@ def apply(op):
     if kind == "refill":
         ok = pcbnew.ZONE_FILLER(board).Fill(board.Zones())
         return {"refilled": bool(ok), "zone_count": len(list(board.Zones()))}
+    if kind == "set_footprint_attributes":
+        fp = find_fp(op["ref"])
+        flags = {
+            "through_hole": getattr(pcbnew, "FP_THROUGH_HOLE", 0),
+            "smd": getattr(pcbnew, "FP_SMD", 0),
+            "exclude_from_pos_files": getattr(pcbnew, "FP_EXCLUDE_FROM_POS_FILES", 0),
+            "exclude_from_bom": getattr(pcbnew, "FP_EXCLUDE_FROM_BOM", 0),
+            "board_only": getattr(pcbnew, "FP_BOARD_ONLY", 0),
+            "dnp": getattr(pcbnew, "FP_DNP", 0),
+        }
+        selected = 0
+        for name in op.get("attributes") or []:
+            key = str(name).strip().lower()
+            if key not in flags or not flags[key]:
+                raise ValueError("unknown_attribute: {}".format(name))
+            selected |= flags[key]
+        mode = str(op.get("mode", "add")).lower()
+        value = fp.GetAttributes()
+        if mode == "add":
+            value |= selected
+        elif mode == "remove":
+            value &= ~selected
+        elif mode == "set":
+            value = selected
+        else:
+            raise ValueError("bad_mode: {}".format(mode))
+        fp.SetAttributes(value)
+        result_flags = [
+            name for name, flag in flags.items() if flag and (value & flag)
+        ]
+        return {
+            "ref": fp.GetReference(),
+            "attributes": value,
+            "attribute_flags": result_flags,
+        }
+    if kind == "set_footprint_lib_id":
+        fp = find_fp(op["ref"])
+        old = fp.GetFPIDAsString()
+        fp.SetFPIDAsString(str(op["lib_id"]))
+        return {"ref": fp.GetReference(), "old_lib_id": old, "lib_id": fp.GetFPIDAsString()}
+    if kind == "move_footprint":
+        fp = find_fp(op["ref"])
+        if op.get("x") is not None or op.get("y") is not None:
+            pos = fp.GetPosition()
+            x = float(op["x"]) if op.get("x") is not None else pcbnew.ToMM(pos.x)
+            y = float(op["y"]) if op.get("y") is not None else pcbnew.ToMM(pos.y)
+            fp.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+        if op.get("rotation") is not None:
+            fp.SetOrientationDegrees(float(op["rotation"]))
+        pos = fp.GetPosition()
+        return {
+            "ref": fp.GetReference(),
+            "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
+            "orientation_deg": round(fp.GetOrientationDegrees(), 4),
+        }
+    if kind == "set_via_size":
+        uuids = set(op.get("uuids") or [])
+        net_filter = op.get("net")
+        diameter = op.get("diameter")
+        drill = op.get("drill")
+        if diameter is None and drill is None:
+            raise ValueError("set_via_size needs diameter and/or drill")
+        changed = []
+        for item in board.GetTracks():
+            if not isinstance(item, pcbnew.PCB_VIA):
+                continue
+            uid = item.m_Uuid.AsString()
+            if uuids:
+                if uid not in uuids:
+                    continue
+            elif not net_matches(item.GetNetname(), net_filter):
+                continue
+            if diameter is not None:
+                item.SetWidth(mm(diameter))
+            if drill is not None:
+                item.SetDrill(mm(drill))
+            changed.append(uid)
+        return {
+            "changed": len(changed),
+            "uuids": changed,
+            "diameter_mm": diameter,
+            "drill_mm": drill,
+        }
+    if kind == "clear_routing":
+        net_filter = op.get("net")
+        layer_filter = op.get("layer")
+        removed_tracks = 0
+        removed_vias = 0
+        for item in list(board.GetTracks()):
+            if not net_matches(item.GetNetname(), net_filter):
+                continue
+            if isinstance(item, pcbnew.PCB_VIA):
+                if layer_filter:
+                    # A via spans both copper layers; a layer filter does not
+                    # select vias unless the filter is the via layer pair.
+                    continue
+                board.Remove(item)
+                _KEEP_ALIVE.append(item)
+                removed_vias += 1
+            else:
+                if layer_filter and item.GetLayerName() != layer_filter:
+                    continue
+                board.Remove(item)
+                _KEEP_ALIVE.append(item)
+                removed_tracks += 1
+        return {
+            "removed_tracks": removed_tracks,
+            "removed_vias": removed_vias,
+            "removed_total": removed_tracks + removed_vias,
+            "net": net_filter,
+            "layer": layer_filter,
+        }
+    if kind == "add_board_text":
+        text = pcbnew.PCB_TEXT(board)
+        text.SetText(str(op["text"]))
+        text.SetLayer(layer_id(op.get("layer", "F.SilkS")))
+        text.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
+        size = float(op.get("size", 1.0))
+        text.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+        text.SetTextThickness(mm(op.get("thickness", 0.15)))
+        text.SetTextAngleDegrees(float(op.get("rotation", 0)))
+        if op.get("mirror"):
+            text.SetMirrored(True)
+        board.Add(text)
+        _KEEP_ALIVE.append(text)
+        return {
+            "uuid": text.m_Uuid.AsString(),
+            "text": text.GetText(),
+            "layer": text.GetLayerName(),
+            "position_mm": [float(op["x"]), float(op["y"])],
+            "size_mm": size,
+        }
+    if kind == "widen_net":
+        net_name = op["net"]
+        width = mm(op["width"])
+        layer_filter = op.get("layer")
+        min_width = op.get("min_width_mm")
+        changed = []
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                continue
+            if not net_matches(item.GetNetname(), net_name):
+                continue
+            if layer_filter and item.GetLayerName() != layer_filter:
+                continue
+            if min_width is not None and pcbnew.ToMM(item.GetWidth()) < float(min_width):
+                continue
+            item.SetWidth(width)
+            changed.append(item.m_Uuid.AsString())
+        return {
+            "net": net_name,
+            "width_mm": op["width"],
+            "changed": len(changed),
+            "uuids": changed,
+        }
+    if kind == "set_pads_zone_connection":
+        mode = _CONNECTION[str(op.get("mode", "full"))]
+        net_name = op.get("net")
+        refs = {str(ref) for ref in (op.get("refs") or [])}
+        changed = []
+        for fp in board.GetFootprints():
+            if refs and fp.GetReference() not in refs:
+                continue
+            for pad in fp.Pads():
+                if not net_matches(pad.GetNetname(), net_name):
+                    continue
+                pad.SetLocalZoneConnection(mode)
+                changed.append({"ref": fp.GetReference(), "pad": str(pad.GetNumber())})
+        return {
+            "changed": len(changed),
+            "pads": changed,
+            "net": net_name,
+            "mode": op.get("mode", "full"),
+        }
     raise ValueError("unknown_operation: {}".format(kind))
 
 
@@ -1560,6 +1957,272 @@ def replace_footprint(
     )
 
 
+def replace_footprints(
+    pcb_path: str | Path,
+    replacements: list[dict],
+    keep_value: bool = True,
+    transfer_nets: bool = True,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Replace several footprints in one board load/save.
+
+    Each replacement is ``{ref, footprint, value?, keep_value?, transfer_nets?}``.
+    Footprint resolution happens once per entry; every replace then runs in a
+    single pcbnew batch, which avoids one load/save per part.
+    """
+    if not isinstance(replacements, list) or not replacements:
+        raise ValueError("replacements must be a non-empty list")
+    base_dir = Path(pcb_path).expanduser().parent
+    operations = []
+    resolved_refs = []
+    for item in replacements:
+        ref = str(item.get("ref") or "").strip()
+        footprint = str(item.get("footprint") or "").strip()
+        if not ref or not footprint:
+            raise ValueError("each replacement needs ref and footprint")
+        resolved = resolve_footprint(footprint, base_dir=base_dir)
+        operation = {
+            "kind": "replace_footprint",
+            "ref": ref,
+            "keep_value": bool(item.get("keep_value", keep_value)),
+            "transfer_nets": bool(item.get("transfer_nets", transfer_nets)),
+            **resolved,
+        }
+        if item.get("value") is not None:
+            operation["value"] = item["value"]
+        operations.append(operation)
+        resolved_refs.append({"ref": ref, "lib_id": resolved.get("lib_id"), "name": resolved.get("name")})
+    result = pcb_batch(
+        pcb_path,
+        operations,
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+    result["replacements"] = resolved_refs
+    return result
+
+
+def move_footprint(
+    pcb_path: str | Path,
+    ref: str,
+    x_mm: float | None = None,
+    y_mm: float | None = None,
+    rotation: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    operation = {"kind": "move_footprint", "ref": ref}
+    if x_mm is not None:
+        operation["x"] = float(x_mm)
+    if y_mm is not None:
+        operation["y"] = float(y_mm)
+    if rotation is not None:
+        operation["rotation"] = float(rotation)
+    return pcb_batch(
+        pcb_path,
+        [operation],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def set_footprint_attributes(
+    pcb_path: str | Path,
+    ref: str,
+    attributes: list[str],
+    mode: str = "add",
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add, remove or set footprint attribute flags.
+
+    ``attributes`` accepts through_hole, smd, exclude_from_pos_files,
+    exclude_from_bom, board_only and dnp.  ``mode`` is add, remove or set.
+    """
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "set_footprint_attributes",
+                "ref": ref,
+                "attributes": attributes,
+                "mode": mode,
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def set_footprint_lib_id(
+    pcb_path: str | Path,
+    ref: str,
+    lib_id: str,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Change a placed footprint's library id without touching its geometry."""
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "set_footprint_lib_id", "ref": ref, "lib_id": lib_id}],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def set_via_size(
+    pcb_path: str | Path,
+    uuids: list[str] | None = None,
+    net: str | None = None,
+    diameter: float | None = None,
+    drill: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Resize vias by UUID list or by net; diameter/drill are in mm."""
+    operation = {"kind": "set_via_size", "uuids": uuids or [], "net": net}
+    if diameter is not None:
+        operation["diameter"] = float(diameter)
+    if drill is not None:
+        operation["drill"] = float(drill)
+    return pcb_batch(
+        pcb_path,
+        [operation],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def clear_routing(
+    pcb_path: str | Path,
+    net: str | None = None,
+    layer: str | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Remove tracks (and vias when no layer filter is given).
+
+    With no net/layer filter every track and via on the board is removed;
+    zones and footprints are left untouched.
+    """
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "clear_routing", "net": net, "layer": layer}],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def add_board_text(
+    pcb_path: str | Path,
+    text: str,
+    x_mm: float,
+    y_mm: float,
+    layer: str = "F.SilkS",
+    size_mm: float = 1.0,
+    thickness_mm: float = 0.15,
+    rotation: float = 0.0,
+    mirror: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add board-level text (silkscreen, fab layer or copper)."""
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "add_board_text",
+                "text": text,
+                "x": float(x_mm),
+                "y": float(y_mm),
+                "layer": layer,
+                "size": float(size_mm),
+                "thickness": float(thickness_mm),
+                "rotation": float(rotation),
+                "mirror": bool(mirror),
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def widen_net(
+    pcb_path: str | Path,
+    net: str,
+    width_mm: float,
+    layer: str | None = None,
+    min_width_mm: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set the width of every track on a net (optionally one layer).
+
+    ``min_width_mm`` skips tracks already wider than the requested width, which
+    keeps a manual widening pass from narrowing a fat power segment.
+    """
+    operation = {
+        "kind": "widen_net",
+        "net": net,
+        "width": float(width_mm),
+        "layer": layer,
+    }
+    if min_width_mm is not None:
+        operation["min_width_mm"] = float(min_width_mm)
+    return pcb_batch(
+        pcb_path,
+        [operation],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def fix_starved_thermals(
+    pcb_path: str | Path,
+    net: str = "GND",
+    refs: list[str] | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set pads on a net to a full zone connection (no thermal spokes).
+
+    This is the bulk form of the manual fix used when a GND pad is connected
+    through thin thermal spokes; it reports every pad it changed.
+    """
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "set_pads_zone_connection",
+                "net": net,
+                "refs": refs or [],
+                "mode": "full",
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
 def place_footprint(
     pcb_path: str | Path,
     footprint: str,
@@ -1861,6 +2524,48 @@ def delete_zone(
         dry_run=dry_run,
         expected_revision=expected_revision,
     )
+
+
+def _board_query(pcb_path: str | Path, params: dict) -> dict:
+    pcb = _require_pcb(pcb_path)
+    result = _run_on_pcb(
+        _BOARD_QUERY_SCRIPT, pcb, params, _DEFAULT_TIMEOUT, write_back=False
+    )
+    if not result.get("ok"):
+        raise RuntimeError(
+            "board query failed: {}".format(result.get("result") or result.get("stderr"))
+        )
+    return result["result"]
+
+
+def board_footprint_info(pcb_path: str | Path, ref: str) -> dict:
+    """Read one board footprint: pads, nets, attributes, fields and bbox."""
+    return _board_query(pcb_path, {"kind": "footprint", "ref": ref})
+
+
+def pad_info(pcb_path: str | Path, ref: str) -> dict:
+    """Read the pads of one board footprint (number, net, type, size, drill)."""
+    return _board_query(pcb_path, {"kind": "pads", "ref": ref})
+
+
+def list_tracks(
+    pcb_path: str | Path,
+    net: str | None = None,
+    layer: str | None = None,
+    bbox: list[float] | None = None,
+) -> dict:
+    """List board tracks and vias, optionally filtered by net, layer or bbox.
+
+    ``bbox`` is ``[min_x, min_y, max_x, max_y]`` in mm.
+    """
+    return _board_query(
+        pcb_path, {"kind": "tracks", "net": net, "layer": layer, "bbox": bbox}
+    )
+
+
+def footprint_bbox(pcb_path: str | Path, ref: str) -> dict:
+    """Read a footprint position, orientation, layer and bounding box."""
+    return _board_query(pcb_path, {"kind": "bbox", "ref": ref})
 
 
 def add_tracks(pcb_path: str | Path, points: list, layer: str, width: float, net: str,

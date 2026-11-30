@@ -36,6 +36,12 @@ ROTATION_DB: list[tuple[str, float]] = [
     (r"^CP_Elec_", 180.0),
     (r"^C_Elec_", 180.0),
     (r"^DFN-", 270.0),
+    # SMC/SMA/SMB diode zero-orientation is vendor-library dependent; these
+    # entries document the common JLC zero orientation.  Always confirm the
+    # cathode direction in the assembly preview.
+    (r"^D_SMC$", 0.0),
+    (r"^D_SMA$", 0.0),
+    (r"^D_SMB$", 0.0),
     (r"^D_SOT-23", 180.0),
     (r"^HTSSOP-", 270.0),
     (r"^JST_GH_SM", 180.0),
@@ -155,7 +161,22 @@ class Footprint:
 
     @property
     def through_hole(self) -> bool:
-        return "through_hole" in self.attrs
+        """True for THT footprints, even when the footprint attr is missing.
+
+        KiCad's ``attr`` list is optional; older or hand-placed footprints can
+        have through-hole pads without ``(attr through_hole)``.  The pad layer
+        set is authoritative: ``*.Cu``/``*.Mask`` or both F.Cu and B.Cu means a
+        plated through-hole pad.
+        """
+        if "through_hole" in self.attrs:
+            return True
+        for pad in self.pads:
+            layers = pad.get("layers") or []
+            if any(str(layer).startswith("*.") for layer in layers):
+                return True
+            if "F.Cu" in layers and "B.Cu" in layers:
+                return True
+        return False
 
     @property
     def smd(self) -> bool:

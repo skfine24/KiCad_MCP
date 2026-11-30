@@ -4,17 +4,61 @@ MCP (Model Context Protocol) server for KiCad 10, built on the official
 `kicad-python` bindings and `kicad-cli`. One server covers the whole
 design-to-order loop: schematic analysis, netlist connectivity, ERC/DRC
 validation, transactional PCB and schematic editing, library search, mechanical
-and manufacturing checks, live IPC editing of the open board, and **vendor part
-search / BOM purchase lists (DigiKey Korea, IC Mart, DeviceMart, LCSC)**.
+and manufacturing checks, live IPC editing of the open board, **Freerouting
+2.6.0 autoroute**, and **vendor part search / BOM purchase lists (DigiKey Korea,
+IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.5** — CPL generation and verification on top of v0.9.4.
-v0.9.2 fixes bottom-side footprint placement, inner-layer track editing,
-project-library resolution, manufacturing layer selection and staged refills.
-v0.9.3 adds physical body-overlap detection from 3D models, v0.9.4 adds a
-silkscreen overlap / duplicate / close-pair check, and v0.9.5 adds a
-JLCPCB-ready CPL export plus a placement / rotation / polarity verifier.
+Current release: **v0.9.6** — board-query/bulk-edit tools, LCSC
+catalog/package/stock filters, schematic pin positions and batch editing, CPL
+THT detection from pads, and a Freerouting 2.6.0 version check with
+manual-install guidance (121 tools). v0.9.2 fixes bottom-side footprint
+placement, inner-layer track editing, project-library resolution, manufacturing
+layer selection and staged refills. v0.9.3 adds physical body-overlap detection
+from 3D models, v0.9.4 adds a silkscreen overlap / duplicate / close-pair check,
+and v0.9.5 adds a JLCPCB-ready CPL export plus a placement / rotation /
+polarity verifier.
+
+## What's new in v0.9.6
+
+- **`check_autorouter`**: reports the detected Freerouting JAR version, Java
+  major, readiness (`ok`) and the manual install steps. `autoroute` refuses a
+  JAR older than 2.6.0 and a Java runtime older than 25, returning the install
+  guide instead of running.
+- **Manual Freerouting install**: the `kicad` skill
+  (`C:\Users\<user>\.config\opencode\skills\kicad\SKILL.md`) documents
+  downloading `freerouting-2.6.0.jar`, placing it at
+  `%USERPROFILE%\.kicad-mcp\freerouting.jar` or installing the official KiCad
+  plugin, installing Temurin JDK 25+, and verifying with `check_autorouter`.
+- **`autoroute`**: exports a Specctra DSN, runs the Freerouting 2.6.0 executable
+  JAR with a Java 25+ runtime, and imports the SES back into the board. The JAR
+  is auto-detected from the official KiCad Freerouting plugin
+  (`Documents/KiCad/<version>/3rdparty/plugins/app_freerouting_kicad-plugin`);
+  override the JAR or Java with `FREEROUTING_JAR` / `FREEROUTING_JAVA`.
+- **Board inspection**: `get_board_footprint_info`, `get_pad_info`,
+  `list_tracks` and `get_footprint_bbox` read placed footprints, pads, tracks
+  and vias without ad-hoc pcbnew scripts.
+- **Bulk PCB editing**: `replace_footprints`, `move_footprint`,
+  `set_footprint_attributes`, `set_footprint_lib_id`, `set_via_size`,
+  `clear_routing`, `add_board_text`, `widen_net` and `fix_starved_thermals` run
+  through `pcb_batch` (one load/save, dry-run, expected revision).
+- **LCSC filters**: `search_lcsc` accepts `catalog_ids`, `package`, `min_stock`
+  and `basic_only`/`basic_parts`; `get_lcsc_part` and `get_lcsc_alternatives`
+  accept `lcsc_id`/`code` aliases, and the alternatives tool filters by package
+  and stock.
+- **Schematic editing**: `sch_add_symbol` returns pin sheet positions,
+  `sch_get_symbol_pins` reads them for any placed symbol (including embedded
+  project-local symbols), and `sch_batch` applies symbol/wire/label/no-connect/
+  property edits in one save.
+- **CPL THT detection**: footprints with through-hole pads but a missing `attr`
+  flag are detected from the pad layer set; `D_SMC`/`D_SMA`/`D_SMB` rotation
+  entries are documented (still confirm the cathode direction in the assembly
+  preview).
+- **DeviceMart removed**: the DeviceMart adapter, guest-cart tools and the
+  `devicemart`/`both` site options are gone. `www.devicemart.co.kr` stopped
+  accepting TCP connections (DNS resolves, port 443 refused/timeout), so the
+  tools could not work. Use DigiKey Korea, IC Mart or LCSC instead.
 
 ## What's new in v0.9.5
 
@@ -129,16 +173,16 @@ There is no second process and no second opencode entry; part search and BOM
 purchasing are regular tools here.
 
 - **Vendor search**: `search_parts`, `search_digikey`, `search_icmart`,
-  `search_devicemart`, `compare_parts`, `get_part` and per-site product lookups.
+  `compare_parts`, `get_part` and per-site product lookups.
   DigiKey Korea returns KRW price tiers, stock, MOQ/order multiple and the exact
   DigiKey product number (Product Information V4 API).
 - **BOM purchasing**: `bom_purchase_list` prices BOM items against
-  DigiKey/IC Mart/DeviceMart and recommends the cheapest available option;
+  DigiKey/IC Mart and recommends the cheapest available option;
   `check_digikey_bom` strictly requires an exact MPN or DigiKey product number
   for every non-module item.
-- **DeviceMart guest cart**: `add_to_cart_devicemart`,
+- **DeviceMart guest cart** (removed in v0.9.6): `add_to_cart_devicemart`,
   `get_devicemart_cart`, `remove_from_cart_devicemart`. No login, no checkout
-  automation; the cart survives restarts via a persisted cookie file.
+  automation; the cart survived restarts via a persisted cookie file.
 - Modules (Pico/Pico W, VL53L0X/L1X/L5CX, TTP223 module, WS2812B strip) are
   excluded from the purchase BOM by default (`include_modules=True` to include
   them). KiCad BOM files are never modified by these tools.
@@ -156,8 +200,10 @@ checks and manufacturing manifests.
 - `uv`/`uvx` for the one-command install (or `pip`)
 - For live IPC: KiCad GUI running with **Preferences > Plugins > Enable KiCad
   API server** on, and a PCB editor document open
-- For DigiKey search: an API credential file (see below). IC Mart and
-  DeviceMart need no credentials.
+- For DigiKey search: an API credential file (see below). IC Mart and LCSC need
+  no credentials.
+- For `autoroute`: Java 25+ (Temurin 25) and the official Freerouting 2.6.0
+  KiCad plugin, or `FREEROUTING_JAR` / `FREEROUTING_JAVA` overrides.
 
 ## Installation
 
@@ -174,7 +220,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.5",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6",
           "kicad-mcp"
         ]
       }
@@ -185,7 +231,13 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.5` to track the latest commits.
+instead of `@v0.9.6` to track the latest commits.
+
+After upgrading or adding tools, restart the MCP client (or reconnect the
+server). A running client keeps the previous process, so newly added tools such
+as `autoroute` do not appear until it reconnects. `doctor` reports the
+registered tool count, the critical-tool check and the Freerouting JAR/Java
+detection.
 
 If you previously had a separate `parts` MCP entry, remove it — v0.8.1 replaces
 it.
@@ -193,14 +245,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.5
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.5"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6"
 ```
 
 ### Local development
@@ -239,12 +291,7 @@ DigiKey credentials are read from
 Override the path with `PARTS_MCP_DIGIKEY_CREDENTIALS`. The file must not be
 committed.
 
-DeviceMart guest-cart cookies are persisted in
-`C:\Users\<user>\.config\opencode\parts-purchase\state\devicemart_cookies.json`
-so the cart survives server restarts. Override the directory with
-`KICAD_MCP_PARTS_STATE_DIR`.
-
-## Tools (109)
+## Tools (121)
 
 | Category | Tools |
 |---|---|
@@ -252,19 +299,18 @@ so the cart survives server restarts. Override the directory with
 | Schematic analysis | `read_schematic`, `list_components`, `sch_revision` |
 | Connectivity | `export_netlist`, `list_nets`, `trace_net` (fresh export by default; `refresh`, `expected_revision`, mtime/hash metadata) |
 | Validation | `run_erc`, `run_drc` (structured severity/type/net/items, `offset`/`limit`, filters, report SHA-256), `find_duplicate_tracks`, `find_isolated_islands` |
-| PCB inspection | `get_board_info` (KiCad 10 pad-level nets, thickness, stackup, netclasses, unconnected pads, optional schematic net merge), `pcb_revision`, `render_pcb` |
-| PCB editing | `add_tracks`, `add_via`, `delete_tracks`, `trim_track`, `prune_dangling`, `refill_zones`, `pcb_batch` (one transaction, dry-run, rollback, expected revision, local staging + atomic save), `set_pad_net`, `set_footprint_value`, `replace_footprint`, `place_footprint`, `delete_footprint`, `set_track_width`, `set_zone_connection`, `add_zone`, `add_keepout`, `set_zone_priority`, `remove_islands`, `delete_zone` |
-| Schematic editing | `sch_add_wire`, `sch_add_label`, `sch_add_no_connect`, `sch_set_value`, `sch_set_property`, `sch_add_symbol` (embeds/flattens lib_symbols, supports `extends`), `sch_delete_item` |
+| PCB inspection | `get_board_info` (KiCad 10 pad-level nets, thickness, stackup, netclasses, unconnected pads, optional schematic net merge), `get_board_footprint_info` (placed footprint: pads, nets, attributes, fields, bbox), `get_pad_info`, `list_tracks` (UUIDs, nets, layers, widths, endpoints, bbox filter), `get_footprint_bbox`, `pcb_revision`, `render_pcb` |
+| PCB editing | `add_tracks`, `add_via`, `delete_tracks`, `trim_track`, `prune_dangling`, `refill_zones`, `pcb_batch` (one transaction, dry-run, rollback, expected revision, local staging + atomic save), `set_pad_net`, `set_footprint_value`, `replace_footprint`, `replace_footprints` (bulk, one load/save), `place_footprint`, `delete_footprint`, `move_footprint`, `set_footprint_attributes`, `set_footprint_lib_id`, `set_track_width`, `set_via_size`, `clear_routing`, `add_board_text`, `widen_net`, `fix_starved_thermals`, `set_zone_connection`, `add_zone`, `add_keepout`, `set_zone_priority`, `remove_islands`, `delete_zone` |
+| Schematic editing | `sch_add_wire`, `sch_add_label`, `sch_add_no_connect`, `sch_set_value`, `sch_set_property`, `sch_add_symbol` (embeds/flattens lib_symbols, supports `extends`, returns pin sheet positions), `sch_get_symbol_pins`, `sch_batch` (symbol + wire + label + no-connect + properties in one save), `sch_delete_item` |
 | Library | `search_symbols`, `search_footprints`, `get_pinout`, `get_footprint_info`, `list_libraries` |
 | Mechanical | `mechanical_check`, `check_courtyard`, `check_component_overlaps` (3D-model/fab body boxes: overlaps, near-touches, courtyard-only), `check_silk_overlaps` (silk overlaps, coincident duplicates, close pairs, silk over pads), `check_3d_models`, `board_edge_clearance` |
-| Manufacturing | `export_gerbers` (optional standard profile), `export_drill`, `export_bom`, `export_pos`, `export_cpl` (JLCPCB CPL + rotation corrections + polarity audit), `verify_cpl` (CPL/BOM/PCB placement, rotation and polarity check), `export_step`, `export_pdf`, `export_dsn` (Specctra DSN), `import_ses` (routed session import), `manufacturing_profile` (standard layers + drill/POS/BOM/CPL/STEP/PDF + SHA-256 manifest), `verify_manufacturing_output` |
+| Manufacturing | `export_gerbers` (optional standard profile), `export_drill`, `export_bom`, `export_pos`, `export_cpl` (JLCPCB CPL + rotation corrections + polarity audit), `verify_cpl` (CPL/BOM/PCB placement, rotation and polarity check), `autoroute` (Freerouting 2.6.0 DSN/SES), `export_step`, `export_pdf`, `export_dsn` (Specctra DSN), `import_ses` (routed session import), `manufacturing_profile` (standard layers + drill/POS/BOM/CPL/STEP/PDF + SHA-256 manifest), `verify_manufacturing_output` |
 | BOM / sourcing | `bom_enrich` (MPN/Manufacturer/Supplier/Stock/Alternate + database merge), `bom_validate_mpn`, `check_orderable_bom` (LCSC per-group orderability), `prepare_orderable_bom` (optionally writes LCSC fields back), `apply_lcsc_to_schematic`, `apply_lcsc_bom_to_schematic`, `apply_lcsc_bom_to_pcb`, `check_orderable_pcb_bom` |
-| Vendor part search | `search_parts` (`digikey` default, `icmart`, `devicemart`, `lcsc`, `both`, `all`), `search_digikey`, `search_icmart`, `search_devicemart`, `search_lcsc`, `search_lcsc_bom`, `compare_parts`, `get_part`, `get_digikey_product`, `get_icmart_product`, `get_devicemart_product`, `get_lcsc_part`, `get_lcsc_alternatives` |
+| Vendor part search | `search_parts` (`digikey` default, `icmart`, `lcsc`, `all`), `search_digikey`, `search_icmart`, `search_lcsc` (catalog/package/stock filters), `search_lcsc_bom`, `compare_parts`, `get_part`, `get_digikey_product`, `get_icmart_product`, `get_lcsc_part` (`product_code`/`lcsc_id`/`code`), `get_lcsc_alternatives` (package/stock filters) |
 | BOM purchasing | `bom_purchase_list` (per-item options, recommended option, availability, estimated KRW total), `check_digikey_bom` (strict MPN/stock check) |
-| DeviceMart cart | `add_to_cart_devicemart` (confirm=True), `get_devicemart_cart`, `remove_from_cart_devicemart` (confirm=True) |
 | Staged editing | `edit_begin`, `edit_commit` (atomic commit with backup/revision) |
 | Live IPC | `ipc_open_board`, `ipc_board_info`, `ipc_get_schematic`, `ipc_list_nets`, `ipc_list_items`, `ipc_get_selection`, `ipc_items_at_point`, `ipc_add_track`, `ipc_add_via`, `ipc_batch` (one undo step via begin/push/drop commit), `ipc_delete_items`, `ipc_save`, `ipc_refill_zones`, `ipc_set_active_layer` |
-| Status | `get_kicad_version`, `doctor`, `self_test` |
+| Status | `get_kicad_version`, `check_autorouter` (Freerouting 2.6.0+/Java 25+ readiness + manual install steps), `doctor` (tool registry count, critical-tool check, Freerouting version), `self_test` |
 
 Resources: `kicad://board` (live IPC), `kicad://schematic` (live IPC),
 `kicad://schematic-file/{path*}`, `kicad://project/{path*}`.
@@ -281,20 +327,19 @@ Resources: `kicad://board` (live IPC), `kicad://schematic` (live IPC),
 ]
 ```
 
-`mpn`, `digikey_product_number`, `digikey_pn`, `digikey_mpn`, `icmart_id` and
-`devicemart_no` are optional for `bom_purchase_list`; when absent the server
-searches the selected site. Use exact MPNs or known product ids for
-deterministic results. `check_digikey_bom` requires an exact MPN or DigiKey
-product number for every non-module item; generic value-only items are
-rejected so a fuzzy match is never reported as orderable.
+`mpn`, `digikey_product_number`, `digikey_pn`, `digikey_mpn`, and `icmart_id`
+are optional for `bom_purchase_list`; when absent the server searches the
+selected site. Use exact MPNs or known product ids for deterministic results.
+`check_digikey_bom` requires an exact MPN or DigiKey product number for every
+non-module item; generic value-only items are rejected so a fuzzy match is never
+reported as orderable.
 
 ## Safety
 
 - `KICAD_MCP_SAFE_MODE=1` requires `confirm=True` on destructive tools.
 - `dry_run` is available on PCB/schematic edit tools; `pcb_batch` rolls back on
   failure and checks `expected_revision`.
-- Cart writes always require `confirm=True`; checkout/payment is not automated.
-- Credentials and cookies live outside the repository.
+- Credentials live outside the repository.
 
 ## Live IPC connection (optional)
 
@@ -314,10 +359,10 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 40 unit tests (core + vendor parsers + UTF-8 guard)
+uv run --with pytest pytest -q            # 49 unit tests (core + vendor parsers + autoroute + UTF-8 guard)
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
-python tests/stdio_test.py                # MCP stdio handshake, tools/list (107), sample calls
-python tests/smoke_live_parts.py          # live read-only DigiKey/IC Mart/DeviceMart/LCSC smoke test
+python tests/stdio_test.py                # MCP stdio handshake, tools/list (121), sample calls
+python tests/smoke_live_parts.py          # live read-only DigiKey/IC Mart smoke test
 ```
 
 The unit tests need no network and no KiCad install. `integration_test.py` copies
@@ -333,8 +378,8 @@ requires the credential file above.
 - `get_board_info` parses `.kicad_pcb` directly (fast); for design-rule-precise
   data prefer `run_drc`.
 - Live IPC tools require the KiCad GUI, the API server, and an open PCB document.
-- IC Mart and DeviceMart adapters parse server-rendered HTML/SSE; a site redesign
-  can break them. DigiKey uses a stable JSON API.
+- IC Mart parses server-rendered HTML; LCSC uses its public JSON API. A site
+  redesign can break either. DigiKey uses a stable JSON API.
 - DigiKey API quotas apply; requests are rate-limited and tokens cached.
 - Module parts are excluded from purchase BOMs by default and are not orderable
   through these tools.
@@ -344,6 +389,7 @@ requires the credential file above.
 
 | Version | Change |
 |---|---|
+| 0.9.6 | Board-query/bulk-edit tools, LCSC catalog/package/stock filters, schematic pin positions + `sch_batch`, CPL THT detection from pads, `check_autorouter` (Freerouting 2.6.0+/Java 25+ with manual install guide), `autoroute` refuses older JARs; DeviceMart removed |
 | 0.9.5 | CPL export `export_cpl` (bottom mirror + vendor rotation DB + per-footprint offsets + polarity audit); CPL verification `verify_cpl` (placement/rotation/layer/BOM/pin-1 check); manufacturing profile exports CPL |
 | 0.9.4 | Silkscreen check `check_silk_overlaps` (overlaps, coincident duplicates, close pairs, silk over pads); 3D-model Y-axis fix in body overlap check; `find_net` creates missing nets |
 | 0.9.3 | Physical body overlap check `check_component_overlaps` from 3D models / fab outlines / pads |

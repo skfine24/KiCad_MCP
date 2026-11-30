@@ -285,6 +285,9 @@ def read_board(
             "tracks": len(tracks),
             "arcs": len(arcs),
             "vias": len(vias),
+            # import_ses reports tracks+vias+arcs as one count; expose the same
+            # total so the two tools can be compared without arithmetic.
+            "tracks_total": len(tracks) + len(arcs) + len(vias),
             "zones": len(zones),
             "pads": len(pads),
         },

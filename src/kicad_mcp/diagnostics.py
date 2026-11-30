@@ -36,6 +36,50 @@ def _library_dirs() -> dict:
     }
 
 
+def _tool_registry_check() -> dict:
+    """Report the registered MCP tool count and the presence of new tools.
+
+    FastMCP keeps the local registry in ``_local_provider._components``; this
+    check is synchronous, so it can run inside an async tool handler where
+    ``asyncio.run(mcp.list_tools())`` would fail.
+    """
+    from . import __version__, server
+
+    provider = getattr(server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {}) or {}
+    names = sorted(
+        str(key).split(":", 1)[1].split("@", 1)[0]
+        for key in components
+        if str(key).startswith("tool:")
+    )
+    critical = [
+        "autoroute",
+        "check_autorouter",
+        "get_board_footprint_info",
+        "get_pad_info",
+        "list_tracks",
+        "get_footprint_bbox",
+        "replace_footprints",
+        "set_footprint_attributes",
+        "set_via_size",
+        "clear_routing",
+        "add_board_text",
+        "widen_net",
+        "sch_get_symbol_pins",
+        "sch_batch",
+    ]
+    missing = [name for name in critical if name not in names]
+    if missing:
+        raise RuntimeError("missing registered tools: " + ", ".join(missing))
+    return {"version": __version__, "tool_count": len(names), "critical_tools_present": True}
+
+
+def _freerouting_check() -> dict:
+    from . import autoroute
+
+    return autoroute.check_autorouter()
+
+
 def doctor() -> dict:
     checks = []
     checks.append(_check("kicad_cli", lambda: kicad_cli._version()))
@@ -94,6 +138,8 @@ def doctor() -> dict:
             lambda: _sexpr_roundtrip(),
         )
     )
+    checks.append(_check("mcp_tools", _tool_registry_check))
+    checks.append(_check("freerouting", _freerouting_check))
     return {
         "ok": all(check["ok"] for check in checks),
         "checks": checks,

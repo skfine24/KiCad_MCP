@@ -1,6 +1,6 @@
 from bs4 import BeautifulSoup
 
-from kicad_mcp.parts.sites import devicemart, digikey, icmart
+from kicad_mcp.parts.sites import digikey, icmart
 
 
 def test_parse_icmart_discounts():
@@ -48,57 +48,6 @@ def test_parse_icmart_product_id():
     assert icmart.parse_product_id("https://icmart.co.kr/products/14681") == "14681"
 
 
-def test_parse_devicemart_product_id():
-    assert devicemart.parse_product_id("15081912") == "15081912"
-    assert (
-        devicemart.parse_product_id("https://www.devicemart.co.kr/goods/view?no=15081912")
-        == "15081912"
-    )
-
-
-def test_normalize_devicemart_record():
-    record = {
-        "goods_seq": "15922763",
-        "goods_name": "1N5824",
-        "goods_code": "15922763",
-        "goods_status": "runout",
-        "sale_price": 209,
-        "stock": "0",
-        "min_purchase_ea": "5",
-        "min_purchase_ea_multiple": "5",
-        "manufacture": "SUNMATE Elec",
-        "summary": "Diode 30V 5A Through Hole DO-201AD",
-    }
-    normalized = devicemart._normalize_record(record)
-    assert normalized["id"] == "15922763"
-    assert normalized["name"] == "1N5824"
-    assert normalized["price"] == 209
-    assert normalized["stock"] == 0
-    assert normalized["available"] is False
-    assert normalized["moq"] == 5
-    assert normalized["url"].endswith("no=15922763")
-
-
-def test_all_ints():
-    assert devicemart._all_ints("190 원 (209원)") == [190, 209]
-
-
-def test_parse_devicemart_quantity_discounts():
-    text = (
-        "수량 190 대량구매 혜택 "
-        "50개 이상 ~ 150개 미만 : 1개당 160원 (VAT 포함 176원) "
-        "150개 이상 ~ 1,000개 미만 : 1개당 140원 (VAT 포함 154원) "
-        "1,000개 이상 ~ 2,000개 미만 : 1개당 120원 (VAT 포함 132원) "
-        "2,000개 이상 : 1개당 110원 (VAT 포함 121원)"
-    )
-    assert devicemart._parse_quantity_discounts(text) == [
-        {"min_qty": 50, "max_qty": 150, "price": 160},
-        {"min_qty": 150, "max_qty": 1000, "price": 140},
-        {"min_qty": 1000, "max_qty": 2000, "price": 120},
-        {"min_qty": 2000, "max_qty": None, "price": 110},
-    ]
-
-
 def test_is_module():
     from kicad_mcp.parts import purchase as bom
 
@@ -117,8 +66,7 @@ def test_bom_excludes_modules_by_default():
     result = bom.build_purchase_list(
         [{"name": "VL53L0X module", "qty": 6}],
         None,
-        None,
-        "both",
+        "digikey",
         5,
         False,
     )
