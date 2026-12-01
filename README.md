@@ -10,7 +10,8 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.6** — board-query/bulk-edit tools, LCSC
+Current release: **v0.9.7** — the PCB engineering skill suite (six OpenCode
+skills plus installer/validator), board-query/bulk-edit tools, LCSC
 catalog/package/stock filters, schematic pin positions and batch editing, CPL
 THT detection from pads, and a Freerouting 2.6.0 version check with
 manual-install guidance (121 tools). v0.9.2 fixes bottom-side footprint
@@ -19,6 +20,24 @@ layer selection and staged refills. v0.9.3 adds physical body-overlap detection
 from 3D models, v0.9.4 adds a silkscreen overlap / duplicate / close-pair check,
 and v0.9.5 adds a JLCPCB-ready CPL export plus a placement / rotation /
 polarity verifier.
+
+## What's new in v0.9.7
+
+- **PCB engineering skill suite**: six OpenCode skills under `skills/` —
+  `general-pcb-design` (foundational standard), `drone-pcb-design`, and four
+  review skills (`pcb-schematic-review`, `pcb-placement-review`,
+  `pcb-routing-review`, `pcb-manufacturing-review`). They document the
+  read-only review workflow, severity scale, evidence labels, authorization
+  gates and the 9-stage project review.
+- **Skill installer**: `scripts/install_skills.ps1` installs or updates the six
+  skills in `%USERPROFILE%\.config\opencode\skills`, preserves unrelated
+  skills (including the existing `kicad` skill), and verifies every `SKILL.md`
+  after installation.
+- **Skill validator**: `scripts/validate_skills.py` checks frontmatter, skill
+  IDs, the `general-pcb-design` reference and every backticked MCP tool name
+  against the live 121-tool registry.
+- **No server tool behavior changed**: the MCP server still exposes the same
+  121 tools.
 
 ## What's new in v0.9.6
 
@@ -220,7 +239,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7",
           "kicad-mcp"
         ]
       }
@@ -231,7 +250,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.6` to track the latest commits.
+instead of `@v0.9.7` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -245,14 +264,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.6"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7"
 ```
 
 ### Local development
@@ -273,6 +292,102 @@ development; the `uvx` install is unaffected because it builds a wheel.
 Source encoding: all source, test and documentation files are UTF-8 without BOM.
 `.editorconfig` sets `charset = utf-8`, and `tests/test_encoding.py` fails the
 suite if any file is not valid UTF-8.
+
+## PCB engineering skills
+
+The repository ships six OpenCode skills that encode the PCB engineering
+workflow. Skills are instructions for the agent; they are not MCP tools. The
+KiCad_MCP server remains responsible for KiCad operations.
+
+| Skill | Scope |
+|---|---|
+| `general-pcb-design` | Foundational standard: schematic, component selection, placement, stackup, power/ground, routing, EMI, thermal, mechanical, DFM/DFA, verification and report format |
+| `drone-pcb-design` | Flight-controller specialization: IMU/barometer/GPS, motor and battery current paths, vibration, EMI, flight-critical validation |
+| `pcb-schematic-review` | Schematic electrical review and component selection before layout |
+| `pcb-placement-review` | Placement, thermal, mechanical, edge and assembly review |
+| `pcb-routing-review` | Routing, power capacity, return paths, signal integrity and DRC review |
+| `pcb-manufacturing-review` | Gerber, drill, BOM, POS/CPL, polarity and release readiness |
+
+### Skill layout
+
+```text
+skills/
+├── general-pcb-design/SKILL.md
+├── drone-pcb-design/SKILL.md
+├── pcb-schematic-review/SKILL.md
+├── pcb-placement-review/SKILL.md
+├── pcb-routing-review/SKILL.md
+└── pcb-manufacturing-review/SKILL.md
+```
+
+### Install the skills
+
+```powershell
+git clone https://github.com/skfine24/KiCad_MCP.git
+cd KiCad_MCP
+.\scripts\install_skills.ps1                        # install missing skills
+.\scripts\install_skills.ps1 -Mode Update           # update existing skills (prompts)
+.\scripts\install_skills.ps1 -Mode Update -Force    # update without prompts
+.\scripts\install_skills.ps1 -DryRun                # preview only
+```
+
+The installer writes to `%USERPROFILE%\.config\opencode\skills`. It never
+touches unrelated skills, including `kicad`. Existing skills with the same name
+are skipped in `Install` mode and replaced in `Update` mode only after approval
+(`-Force` or an interactive prompt). Every installed `SKILL.md` is verified.
+
+To keep the repository as the source of truth without copying, add the
+repository `skills/` directory to the OpenCode `skills` config array instead
+(relative paths resolve from the OpenCode working directory):
+
+```jsonc
+{
+  "skills": ["./skills"]
+}
+```
+
+Project-local `.opencode/skills` takes precedence over the global directory when
+the same skill ID exists.
+
+### Invoke a skill
+
+In an OpenCode prompt, reference the skill ID directly:
+
+```text
+@pcb-routing-review review kicad/drone_esp32_2.kicad_pcb
+@drone-pcb-design check IMU placement and motor current paths
+```
+
+The agent can also load a skill with the `skill` tool:
+
+```json
+{ "id": "pcb-placement-review" }
+```
+
+### Skill workflow
+
+1. Project inspection
+2. Schematic review
+3. Component selection review
+4. Component placement review
+5. Routing review
+6. Electrical verification
+7. Mechanical verification
+8. Manufacturing verification
+9. Final engineering report
+
+Each specialized skill can run independently, but its report must state which
+stages were not performed. See `docs/SKILLS.md` for the tool mapping, safety
+rules and validation report.
+
+### Skill safety
+
+- Initial inspection is read-only.
+- No PCB/schematic modification without explicit authorization.
+- Authorized edits use `dry_run=True`, `expected_revision` and `backup=True`
+  where supported, plus `confirm=True` where required.
+- Never fabricate ERC/DRC results, component specifications, footprint
+  approvals or manufacturing readiness.
 
 ## Vendor part search setup
 
@@ -359,7 +474,7 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 49 unit tests (core + vendor parsers + autoroute + UTF-8 guard)
+uv run --with pytest pytest -q            # 63 unit tests (core + vendor parsers + autoroute + CPL + skills + UTF-8 guard)
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
 python tests/stdio_test.py                # MCP stdio handshake, tools/list (121), sample calls
 python tests/smoke_live_parts.py          # live read-only DigiKey/IC Mart smoke test
@@ -389,6 +504,7 @@ requires the credential file above.
 
 | Version | Change |
 |---|---|
+| 0.9.7 | PCB engineering skill suite (6 OpenCode skills), `scripts/install_skills.ps1`, `scripts/validate_skills.py`, `docs/SKILLS.md`; no server tool changes |
 | 0.9.6 | Board-query/bulk-edit tools, LCSC catalog/package/stock filters, schematic pin positions + `sch_batch`, CPL THT detection from pads, `check_autorouter` (Freerouting 2.6.0+/Java 25+ with manual install guide), `autoroute` refuses older JARs; DeviceMart removed |
 | 0.9.5 | CPL export `export_cpl` (bottom mirror + vendor rotation DB + per-footprint offsets + polarity audit); CPL verification `verify_cpl` (placement/rotation/layer/BOM/pin-1 check); manufacturing profile exports CPL |
 | 0.9.4 | Silkscreen check `check_silk_overlaps` (overlaps, coincident duplicates, close pairs, silk over pads); 3D-model Y-axis fix in body overlap check; `find_net` creates missing nets |

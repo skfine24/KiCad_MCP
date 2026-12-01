@@ -11,6 +11,15 @@ def _iter_files():
         for path in (ROOT / folder).rglob("*.py"):
             if "__pycache__" not in path.parts:
                 yield path
+    for folder, pattern in (
+        ("skills", "SKILL.md"),
+        ("docs", "*.md"),
+        ("scripts", "*.py"),
+        ("scripts", "*.ps1"),
+    ):
+        for path in (ROOT / folder).rglob(pattern):
+            if "__pycache__" not in path.parts:
+                yield path
     for name in TOP_LEVEL:
         yield ROOT / name
 
