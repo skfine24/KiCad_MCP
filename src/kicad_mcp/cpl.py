@@ -164,15 +164,21 @@ class Footprint:
         """True for THT footprints, even when the footprint attr is missing.
 
         KiCad's ``attr`` list is optional; older or hand-placed footprints can
-        have through-hole pads without ``(attr through_hole)``.  The pad layer
-        set is authoritative: ``*.Cu``/``*.Mask`` or both F.Cu and B.Cu means a
-        plated through-hole pad.
+        have through-hole pads without ``(attr through_hole)``.  An explicit
+        ``smd`` attr wins; otherwise the pad set is authoritative: a plated
+        through-hole pad (``*.Cu`` or both F.Cu and B.Cu) makes the footprint
+        THT.  ``*.Mask`` alone is an NPTH opening (for example a mounting hole)
+        and ``np_thru_hole`` pads never count as plated through-hole pads.
         """
         if "through_hole" in self.attrs:
             return True
+        if "smd" in self.attrs:
+            return False
         for pad in self.pads:
+            if pad.get("type") == "np_thru_hole":
+                continue
             layers = pad.get("layers") or []
-            if any(str(layer).startswith("*.") for layer in layers):
+            if "*.Cu" in layers:
                 return True
             if "F.Cu" in layers and "B.Cu" in layers:
                 return True
@@ -323,6 +329,11 @@ def _parse_pcb(pcb_path: str | Path) -> dict:
         pads = []
         for pad_node in sexpr.get_all(node, "pad"):
             number = str(pad_node[1]) if len(pad_node) > 1 else ""
+            pad_type = (
+                str(pad_node[2])
+                if len(pad_node) > 2 and not isinstance(pad_node[2], list)
+                else ""
+            )
             pad_at = sexpr.get_first(pad_node, "at")
             px = float(pad_at[1]) if pad_at and len(pad_at) > 1 else 0.0
             py = float(pad_at[2]) if pad_at and len(pad_at) > 2 else 0.0
@@ -333,6 +344,7 @@ def _parse_pcb(pcb_path: str | Path) -> dict:
             pads.append(
                 {
                     "number": number,
+                    "type": pad_type,
                     "x": px,
                     "y": py,
                     "net": net,
