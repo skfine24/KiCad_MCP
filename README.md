@@ -10,16 +10,47 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.7** — the PCB engineering skill suite (six OpenCode
-skills plus installer/validator), board-query/bulk-edit tools, LCSC
-catalog/package/stock filters, schematic pin positions and batch editing, CPL
-THT detection from pads, and a Freerouting 2.6.0 version check with
-manual-install guidance (121 tools). v0.9.2 fixes bottom-side footprint
-placement, inner-layer track editing, project-library resolution, manufacturing
-layer selection and staged refills. v0.9.3 adds physical body-overlap detection
-from 3D models, v0.9.4 adds a silkscreen overlap / duplicate / close-pair check,
-and v0.9.5 adds a JLCPCB-ready CPL export plus a placement / rotation /
-polarity verifier.
+Current release: **v0.9.8** — routing diagnostics suite (validate_routing,
+find_near_miss, explain_unconnected, check_keepout_violations,
+predict_width_impact, suggest_stitching_vias, copper_sliver_locations),
+bulk placement (move_footprints, snap_to_grid), backup management
+(list_backups, restore_backup with corruption detection), extended
+sch_batch ops (add_property, delete_no_connect, move_label, delete_label,
+set_title_block), server-side skill auto-loading with KiCad wiring rules,
+and LCSC-first sourcing (132 tools).
+
+## What's new in v0.9.8
+
+- **Failure-feedback loop** (addresses repeated failed wiring attempts):
+  `validate_routing` runs a netlist-vs-schematic connectivity self-check;
+  `find_near_miss` reports wire/label endpoints that almost connect with
+  exact gaps; the server instructions now document the wiring rules
+  (T-junctions don't auto-connect, same-net crossings don't connect,
+  label anchors must coincide with wire endpoints).
+- **`explain_unconnected(ref, pad)`**: why a PCB pad is unconnected —
+  nearest same-net copper, obstacles within 2 mm, suggested route start.
+- **`check_keepout_violations`** + automatic post-autoroute keepout check:
+  detects tracks/vias inside rule-area zones with fix suggestions
+  (shrink zone / delete tracks / remove keepout).
+- **`predict_width_impact(net, width)`**: simulates clearance violations
+  before a track-width change, so callers know when a reroute is needed.
+- **Bulk placement**: `move_footprints` (single transaction, one revision
+  guard) and `snap_to_grid` (grid-snap footprints, for ERC off-grid cleanup).
+- **Backup management**: `list_backups` (ranked with sha256, balance check,
+  operation context) and `restore_backup` (corruption-checked restore).
+- **File corruption detection**: `load_file_checked` verifies parenthesis
+  balance before parsing and points at backups when the file is broken.
+- **sch_batch extensions**: `add_property` (LCSC/MPN fields),
+  `delete_no_connect`, `move_label`, `delete_label`, `set_title_block`.
+- **Server-side skill auto-loading**: the MCP server declares `instructions`
+  that tell every connecting agent to load the PCB engineering skills
+  (`general-pcb-design` first, then the stage-specific review skills and
+  `drone-pcb-design`) automatically — no per-session manual loading.
+- **LCSC-first sourcing rule** in the server instructions: prefer LCSC-orderable
+  parts and footprints matching the LCSC catalog package; verify stock/price with
+  `search_lcsc` / `get_lcsc_part` / `check_orderable_pcb_bom`; fall back to
+  DigiKey/IC Mart only when LCSC has no suitable in-stock part.
+- Tool count: 132 (11 new).
 
 ## What's new in v0.9.7
 
@@ -406,7 +437,7 @@ DigiKey credentials are read from
 Override the path with `PARTS_MCP_DIGIKEY_CREDENTIALS`. The file must not be
 committed.
 
-## Tools (121)
+## Tools (132)
 
 | Category | Tools |
 |---|---|

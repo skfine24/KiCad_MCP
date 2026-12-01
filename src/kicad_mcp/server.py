@@ -6,13 +6,61 @@ from pathlib import Path
 from fastmcp import Context, FastMCP
 from fastmcp.resources import ResourceSecurity
 
-from . import board_parser, bom, cpl, diagnostics, ipc, kicad_cli, library, manufacturing, mechanical, paths, pcb_edit, sch_edit, sch_parser, sourcing
+from . import backup, board_parser, bom, cpl, diagnostics, ipc, kicad_cli, library, manufacturing, mechanical, paths, pcb_edit, routing_diag, sch_edit, sch_parser, sourcing
 from . import autoroute as freerouting
 from .parts import purchase
 from .parts.http import RateLimitedSession
 from .parts.sites import digikey, icmart, lcsc
 
-mcp = FastMCP("kicad")
+mcp = FastMCP(
+    "kicad",
+    instructions=(
+        "KiCad MCP server for schematic/PCB inspection, editing, DRC/ERC, JLCPCB "
+        "manufacturing exports, LCSC sourcing, and Freerouting autorouting.\n"
+        "WIRING RULES (critical for schematic editing):\n"
+        "- Wire T-junctions do NOT auto-connect: every junction must be an "
+        "endpoint-to-endpoint contact. Split an existing wire at the junction "
+        "point so both segments share the endpoint.\n"
+        "- Same-net track/wire crossings do NOT connect electrically.\n"
+        "- Label anchors must exactly coincide with a wire endpoint to attach.\n"
+        "- After wiring, always run validate_routing to catch unconnected pins "
+        "before moving on; use find_near_miss to diagnose almost-connected "
+        "endpoints.\n"
+        "- Coordinate systems: schematic coordinates are mm with Y increasing "
+        "downward; PCB coordinates are mm with Y increasing upward; footprint "
+        "rotation is CCW degrees; the schematic grid is 1.27 mm (50 mil).\n"
+        "Before using these tools for design or review work, load the matching "
+        "OpenCode skills with the skill tool:\n"
+        "- general-pcb-design: always load first; it is the baseline engineering "
+        "standard (read-only first, FACT/ASSUMPTION/UNKNOWN evidence labels, "
+        "authorization gate, severity scale, report format).\n"
+        "- pcb-schematic-review: schematic review stages (ERC, pin mapping, power "
+        "domains, BOM).\n"
+        "- pcb-placement-review: before or while placing footprints "
+        "(grouping, decoupling, thermal, mechanical clearances).\n"
+        "- pcb-routing-review: before or while routing (power trace capacity, "
+        "return paths, signal integrity, vias, DRC).\n"
+        "- pcb-manufacturing-review: before generating or verifying Gerber, drill, "
+        "BOM, CPL/POS and assembly deliverables.\n"
+        "- drone-pcb-design: additionally for drone flight-controller boards "
+        "(IMU, barometer, GPS, motor currents, vibration, EMI).\n"
+        "reviews start read-only; present findings and a minimal change plan, wait "
+        "for explicit approval, then edit with dry_run/expected_revision/backup "
+        "(and confirm=True where the server requires it), one logical change at a "
+        "time, re-running the affected checks afterwards.\n"
+        "Prefer LCSC for component sourcing and footprints: pick parts that are "
+        "LCSC-orderable (confirm stock and price with `search_lcsc` / "
+        "`get_lcsc_part` / `check_orderable_pcb_bom` before claiming orderability), "
+        "and prefer footprints available in KiCad's standard libraries that match "
+        "the LCSC catalog package (verify pad geometry against the datasheet land "
+        "pattern). Use DigiKey/IC Mart only as fallback when LCSC has no suitable "
+        "or in-stock part, and record the supplier part number (LCSC part number "
+        "preferred) on the schematic/PCB fields.\n"
+        "Treat ERC/DRC as necessary checks, not proof of electrical correctness. "
+        "Never claim a part is orderable unless LCSC/DigiKey stock and price are "
+        "confirmed by a tool result."
+    ),
+)
 
 READ_ONLY = {
     "readOnlyHint": True,
@@ -86,6 +134,167 @@ def get_kicad_version() -> dict:
     result: dict = {"kicad_cli": kicad_cli._version()}
     result["ipc"] = _ipc_status_safe()
     return result
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def validate_routing(schematic_path: str, refresh: bool = True) -> dict:
+    """Connectivity self-check for a schematic wiring session.
+
+    Re-exports the netlist and reports every symbol pin that has no netlist
+    entry (i.e. no wire, label or no-connect marker).  Run this immediately
+    after adding wires so unconnected pins are caught before placement —
+    avoids the repeated wire-fix-retest loop.
+    """
+    return routing_diag.validate_routing(_resolve(schematic_path), refresh=refresh)
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def find_near_miss(
+    schematic_path: str,
+    x: float,
+    y: float,
+    radius_mm: float = 0.5,
+    min_gap_mm: float = 0.01,
+) -> dict:
+    """Find schematic wire/label endpoints near (x, y) that almost connect.
+
+    Reports endpoints within ``radius_mm`` whose gap is at least
+    ``min_gap_mm`` — the "I thought it was connected" failure mode.  Extend
+    the wire or move the label by the reported gap to connect.
+    """
+    return routing_diag.find_near_miss(_resolve(schematic_path), x, y, radius_mm, min_gap_mm)
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def explain_unconnected(pcb_path: str, ref: str, pad: str) -> dict:
+    """Explain why a PCB pad is unconnected and suggest connection points.
+
+    Locates the pad, finds the nearest same-net copper, lists obstacles
+    within 2 mm, and returns the suggested route start coordinates.
+    """
+    return routing_diag.explain_unconnected(_resolve(pcb_path), ref, pad)
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def check_keepout_violations(pcb_path: str) -> dict:
+    """List tracks/vias that violate rule-area (keepout) zones.
+
+    Autorouter output may place tracks inside keepouts; this tool detects
+    the violations and suggests fixes (shrink the zone, delete the tracks,
+    or remove the keepout).
+    """
+    return routing_diag.check_keepout_violations(_resolve(pcb_path))
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def copper_sliver_locations(pcb_path: str) -> dict:
+    """Locate copper sliver warnings with positions from a DRC run.
+
+    Slivers are zone-fill edge fragments; positions let the caller clean
+    them with remove_islands or a targeted refill.
+    """
+    return routing_diag.copper_sliver_locations(_resolve(pcb_path))
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def predict_width_impact(pcb_path: str, net: str, width: float, clearance_mm: float = 0.12) -> dict:
+    """Predict clearance violations before changing a net's track width.
+
+    Returns how many track segments would violate clearance at the new
+    width, so the caller knows whether in-place widening works or a
+    clear_routing + autoroute reroute is needed.
+    """
+    return pcb_edit.predict_width_impact(_resolve(pcb_path), net, width, clearance_mm)
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def suggest_stitching_vias(pcb_path: str, net: str = "GND") -> dict:
+    """Analyse isolated GND islands and suggest stitching via placement.
+
+    Returns each isolated island group with its fill area and guidance on
+    which ones are worth reconnecting.
+    """
+    return routing_diag.suggest_stitching_vias(_resolve(pcb_path), net)
+
+
+@mcp.tool
+def move_footprints(
+    pcb_path: str,
+    moves: list[dict],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+    refill: bool = False,
+) -> dict:
+    """Move/rotate/flip several footprints in one transaction.
+
+    Each entry in ``moves`` is ``{ref, x_mm?, y_mm?, rotation?, layer?}``.
+    Single revision guard and single save — use this instead of repeated
+    move_footprint calls for bulk placement.
+    """
+    return pcb_edit.move_footprints(
+        _resolve(pcb_path), moves,
+        backup=backup, dry_run=dry_run,
+        expected_revision=expected_revision, refill=refill,
+    )
+
+
+@mcp.tool
+def snap_to_grid(
+    pcb_path: str,
+    grid_mm: float = 1.27,
+    refs: list[str] | None = None,
+    pattern: str | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Snap footprint positions to a grid (default 1.27 mm = 50 mil).
+
+    Useful for cleaning up ERC ``endpoint_off_grid`` warnings caused by
+    symbols placed off-grid.  ``refs`` limits to specific designators;
+    ``pattern`` is a regex on the reference (e.g. ``"C[45].*"``).
+    """
+    operations = [{"kind": "snap_footprints_to_grid", "grid_mm": grid_mm}]
+    if refs:
+        operations[0]["refs"] = refs
+    if pattern:
+        operations[0]["pattern"] = pattern
+    return pcb_batch(
+        _resolve(pcb_path), operations,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY_NET)
+def list_backups(file_path: str) -> dict:
+    """List all backups for a KiCad design file, newest first.
+
+    Each entry carries size, sha256, parenthesis-balance status and the
+    inferred operation context, so the caller can pick a restore point
+    without guessing which ``.bak`` is the latest valid state.
+    """
+    return backup.list_backups(_resolve(file_path))
+
+
+@mcp.tool
+def restore_backup(
+    file_path: str,
+    backup_path: str | None = None,
+    backup_current: bool = True,
+) -> dict:
+    """Restore a KiCad design file from a backup.
+
+    The backup's parenthesis balance is verified before restoring (corrupt
+    backups are refused); the current file is preserved as
+    ``<name>.pre_restore_<timestamp>`` by default.  Without ``backup_path``
+    the latest valid backup is used.
+    """
+    return backup.restore_backup(
+        _resolve(file_path),
+        _resolve(backup_path) if backup_path else None,
+        backup_current=backup_current,
+    )
 
 
 def _ipc_status_safe() -> dict:
@@ -1617,9 +1826,14 @@ def autoroute(
     auto-detected from the official KiCad Freerouting plugin; override with
     FREEROUTING_JAR and FREEROUTING_JAVA.  The tool refuses a JAR older than
     2.6.0 and returns the manual install steps; run ``check_autorouter`` first.
+
+    After import the response includes a keepout violation check — if the
+    router placed tracks inside rule-area zones, ``keepout_violations`` lists
+    them with suggested fixes (shrink the zone, delete the tracks, or remove
+    the keepout).
     """
     _require_confirm(confirm, "autoroute")
-    return freerouting.autoroute(
+    result = freerouting.autoroute(
         _resolve(pcb_path),
         passes=passes,
         timeout_seconds=timeout_seconds,
@@ -1627,6 +1841,15 @@ def autoroute(
         ses_path=_resolve(ses_path) if ses_path else None,
         backup=backup,
     )
+    # post-import keepout violation check (Freerouting may ignore KiCad
+    # rule-area zones depending on version/settings)
+    try:
+        result["keepout_check"] = routing_diag.check_keepout_violations(
+            _resolve(pcb_path)
+        )
+    except Exception as exc:
+        result["keepout_check"] = {"error": str(exc)}
+    return result
 
 
 @mcp.tool(annotations=WRITE)

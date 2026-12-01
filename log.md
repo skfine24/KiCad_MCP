@@ -1,3 +1,127 @@
+# 2026-12-01: KiCad MCP server v0.9.8 (routing diagnostics + repeat-failure fixes + skill auto-loading)
+
+## Summary
+
+- `src/kicad_mcp/routing_diag.py` (new): routing connectivity diagnostics —
+  `validate_routing` (netlist-vs-schematic connectivity self-check),
+  `find_near_miss` (almost-connected endpoint detection with exact gaps),
+  `explain_unconnected` (why a pad is unconnected + suggested route start),
+  `check_keepout_violations` (rule-area violations with fix guidance),
+  `copper_sliver_locations`, `predict_width_impact`, `suggest_stitching_vias`.
+- `src/kicad_mcp/backup.py` (new): `list_backups` (ranked with sha256/balance/
+  operation context) and `restore_backup` (corruption-checked restore).
+- `src/kicad_mcp/sexpr.py`: `check_balance` + `load_file_checked` — corruption
+  pre-check with descriptive errors pointing at backups; wired into
+  `sch_edit._load` and `board_parser.read_board`.
+- `src/kicad_mcp/pcb_edit.py`: batch ops `move_footprints` (bulk placement,
+  single transaction), `snap_footprints_to_grid`, `predict_width_impact`
+  (in-batch clearance simulation), `resize_via_uuid`, `delete_zone_uuid`,
+  `edit_zone_polygon`; wrapper functions `move_footprints` and
+  `predict_width_impact`.
+- `src/kicad_mcp/sch_edit.py`: batch ops `add_property` (LCSC/MPN fields),
+  `delete_no_connect`, `move_label`, `delete_label`, `set_title_block`.
+- `src/kicad_mcp/server.py`: 11 new tools registered (132 total):
+  validate_routing, find_near_miss, explain_unconnected,
+  check_keepout_violations, copper_sliver_locations, predict_width_impact,
+  suggest_stitching_vias, move_footprints, snap_to_grid, list_backups,
+  restore_backup. `autoroute` now returns a post-import keepout violation
+  check. Server `instructions` extended with skill auto-loading, LCSC-first
+  sourcing, and the KiCad wiring rules that caused repeated failures
+  (T-junctions don't auto-connect, same-net crossings don't connect, label
+  anchors must coincide, coordinate systems).
+- `src/kicad_mcp/__init__.py`: version bump 0.9.7 -> 0.9.8.
+- `scripts/validate_skills.py`: tool count 121 -> 132.
+- `README.md`: v0.9.8 release notes.
+
+## Reason
+
+User observed repeated failed work: "반복작업하면서 해결이 안되지만 계속 반복하는
+문제". During the EN4 drone FC routing session the agent repeated the same
+failed wiring pattern 6+ times (wire T-junctions don't auto-connect), edited
+raw files with regex 9 times (1 corruption), and burned ~40 minutes on a
+GATE2×VBAT conflict that a keepout/obstacle analyzer would have caught
+immediately. Full analysis in `docs/MCP_IMPROVEMENT_REPORT.md` (10 items).
+The skill auto-loading and LCSC-first sourcing instructions from the earlier
+draft v0.9.8 are merged into this release (v0.9.8 was never published to git).
+
+## Validation
+
+- `python scripts/check_release.py`: OK (version 0.9.8, 132 tools).
+- `python scripts/validate_skills.py`: OK (6 skills, 132 registered tools).
+- `pytest tests -q`: 65 passed.
+- Syntax checks: server.py, pcb_edit.py, sch_edit.py, routing_diag.py,
+  backup.py all parse.
+
+---
+
+# 2026-12-01: MCP improvement report (EN4 routing session)
+
+## Summary
+
+- Added `docs/MCP_IMPROVEMENT_REPORT.md`: 10 improvement items from the EN4
+  drone FC routing session, prioritized. Top item: missing failure-feedback
+  loop (agent repeated the same failed wiring pattern 6+ times because
+  mid-wire T-junctions don't connect and no connectivity self-check tool
+  existed). Other items: response schema standardization, batch coordinate
+  ops (file corruption from raw regex editing), keepout violation detection
+  in autoroute, sch/pcb batch op extensions, explain_unconnected debugger,
+  set_track_width impact analysis, stitching via suggestions, coordinate
+  system documentation, backup/restore UX.
+
+## Reason
+
+User observed: "repeated work that never solved the problem kept being
+repeated." Root causes are tool gaps documented with measured session data
+(~120 tool calls, 40% retry rate on wiring fixes, 9 raw-file edits with 1
+corruption).
+
+## Files Changed
+
+- `docs/MCP_IMPROVEMENT_REPORT.md` (new)
+- `log.md`
+
+## Validation
+
+- Report is documentation only; no tool behavior changed.
+
+---
+
+# 2026-12-01: KiCad MCP server draft v0.9.8 (skill auto-loading, pre-release)
+
+*Superseded by the combined v0.9.8 above — this draft was never published to git.*
+
+## Summary
+
+- `src/kicad_mcp/server.py`: `FastMCP("kicad")` now declares server-level
+  `instructions` that tell every connecting agent to load the PCB engineering
+  skills automatically (`general-pcb-design` first, then the stage-specific
+  review skills, `drone-pcb-design` for FC boards), to follow the read-only
+  review workflow with dry-run/revision-guard edits, and to prefer LCSC for
+  component sourcing and footprints (confirm stock/price with
+  `search_lcsc`/`get_lcsc_part`/`check_orderable_pcb_bom`; DigiKey/IC Mart as
+  fallback only).
+- `src/kicad_mcp/__init__.py`: version bump 0.9.7 -> 0.9.8.
+- `README.md`: v0.9.8 release notes.
+- No registered tool changed; the registry remains 121 tools.
+
+## Reason
+
+Skills were not applied automatically: each session had to remember to load
+them manually. MCP server `instructions` are delivered in the initialize
+result, so OpenCode injects them into every session that connects to the
+kicad MCP server, making the skill-loading rule automatic.
+
+## Validation
+
+- `python scripts/check_release.py`: OK (version 0.9.8, 121 tools).
+- `python scripts/validate_skills.py`: OK (6 skills, 121 registered tools).
+- Import check: `mcp.instructions` set and readable from the installed venv
+  (editable install, so the running server picks the change up after an MCP
+  client restart).
+- `pytest tests -q`: 65 passed.
+
+---
+
 # 2026-12-01: KiCad MCP server v0.9.7 (PCB engineering skill suite)
 
 ## Summary

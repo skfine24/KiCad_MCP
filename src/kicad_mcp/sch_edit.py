@@ -7,6 +7,7 @@ before it replaces the original file.
 
 from __future__ import annotations
 
+import math
 import uuid
 from pathlib import Path
 
@@ -33,7 +34,7 @@ def _load(path: str | Path) -> tuple[Path, list]:
         raise FileNotFoundError(f"schematic not found: {sch}")
     if sch.suffix.lower() != ".kicad_sch":
         raise ValueError(f"expected .kicad_sch file, got: {sch.name}")
-    tree = sexpr.load_file(sch)
+    tree = sexpr.load_file_checked(sch)
     if not tree or tree[0] != "kicad_sch":
         raise ValueError(f"not a kicad_sch file: {sch.name}")
     return sch, tree
@@ -426,6 +427,49 @@ def sch_set_properties(
     return result
 
 
+def _project_symbol_libraries(sch_path: str | Path) -> list[tuple[str, Path]]:
+    """Resolve (name, path) pairs from the sym-lib-table next to a schematic."""
+    base = Path(sch_path).resolve().parent
+    table = base / "sym-lib-table"
+    libs: list[tuple[str, Path]] = []
+    if not table.is_file():
+        return libs
+    try:
+        root = sexpr.load_file(table)
+    except Exception:
+        return libs
+    for lib in sexpr.get_all(root, "lib"):
+        name = sexpr.get_value(lib, "name")
+        uri = sexpr.get_value(lib, "uri")
+        if not name or not uri:
+            continue
+        path = Path(uri.replace("${KIPRJMOD}", str(base))).expanduser()
+        if path.is_file():
+            libs.append((name, path))
+    return libs
+
+
+def _project_symbol_node(sch_path: str | Path, lib_id: str) -> dict:
+    """Load a symbol node from a project-local library (sym-lib-table)."""
+    library_name, _, name = lib_id.partition(":")
+    for lib_name, path in _project_symbol_libraries(sch_path):
+        if lib_name != library_name:
+            continue
+        root = sexpr.load_file(path)
+        node = library._resolve_symbol_node(root, name)
+        node[1] = sexpr.Quoted(lib_id)
+        return {
+            "lib_id": lib_id,
+            "library": library_name,
+            "name": name,
+            "path": str(path),
+            "node": node,
+            "properties": library._symbol_properties(node),
+            "pin_count": library._pin_count(node),
+        }
+    raise FileNotFoundError(f"symbol library not found: {library_name}")
+
+
 def _add_symbol_node(
     tree: list,
     lib_id: str,
@@ -438,6 +482,7 @@ def _add_symbol_node(
     mirror: str | None = None,
     footprint: str | None = None,
     dnp: bool = False,
+    sch_path: str | Path | None = None,
 ) -> dict:
     """Insert a symbol instance into the parsed tree and return its metadata."""
     if ":" not in lib_id:
@@ -454,7 +499,12 @@ def _add_symbol_node(
             existing = node
             break
     if existing is None:
-        data = library.get_symbol_node(lib_id)
+        try:
+            data = library.get_symbol_node(lib_id)
+        except (FileNotFoundError, KeyError, ValueError):
+            if sch_path is None:
+                raise
+            data = _project_symbol_node(sch_path, lib_id)
         lib_symbols.append(data["node"])
         lib_symbol_added = True
         embedded = data["node"]
@@ -463,7 +513,10 @@ def _add_symbol_node(
 
     pinout = _pinout_from_node(embedded, lib_id)
     if not pinout["pins"]:
-        pinout = library.get_pinout(lib_id)
+        try:
+            pinout = library.get_pinout(lib_id)
+        except (FileNotFoundError, KeyError, ValueError):
+            pass
     project_name, root_path = _project_context(tree)
     token = _new_uuid()
     instance = [
@@ -571,7 +624,7 @@ def sch_add_symbol(
     info = _add_symbol_node(
         tree, lib_id, ref, value, x, y,
         rotation=rotation, unit=unit, mirror=mirror,
-        footprint=footprint, dnp=dnp,
+        footprint=footprint, dnp=dnp, sch_path=sch_path,
     )
     result = _save(sch, tree, backup, dry_run, expected_revision)
     result.update(info)
@@ -626,8 +679,9 @@ def sch_batch(
     """Apply several schematic edits in one load/save.
 
     Operation kinds: add_symbol, add_wire, add_label, add_no_connect,
-    set_value, set_property and set_properties.  A failure on any operation
-    aborts the whole batch before the file is written.
+    add_property, delete_no_connect, move_label, delete_label,
+    set_title_block, set_value, set_property and set_properties.  A failure
+    on any operation aborts the whole batch before the file is written.
     """
     if not isinstance(operations, list) or not operations:
         raise ValueError("operations must be a non-empty list")
@@ -648,6 +702,7 @@ def sch_batch(
                 mirror=op.get("mirror"),
                 footprint=op.get("footprint"),
                 dnp=bool(op.get("dnp", False)),
+                sch_path=sch_path,
             )
             applied.append({"kind": kind, **info})
         elif kind == "add_wire":
@@ -683,6 +738,99 @@ def sch_batch(
             for name, value in properties.items():
                 _set_property(symbol, str(name), str(value))
             applied.append({"kind": kind, "ref": op["ref"], "properties": sorted(str(n) for n in properties)})
+        elif kind == "add_property":
+            symbol = _find_symbol(tree, str(op["ref"]))
+            name = str(op["name"])
+            value = str(op["value"])
+            if _get_property(symbol, name) is not None:
+                _set_property(symbol, name, value)
+                applied.append({"kind": kind, "ref": op["ref"], "name": name, "value": value, "updated": True})
+            else:
+                at = _at_xy(symbol) or (0.0, 0.0)
+                hidden = bool(op.get("hide", True))
+                node = [
+                    "property",
+                    _q(name),
+                    _q(value),
+                    ["at", str(at[0]), str(at[1]), "0"],
+                    ["effects", ["font", ["size", "1.27", "1.27"]]],
+                ]
+                if hidden:
+                    node[4].append(["hide", "yes"])
+                symbol.append(node)
+                applied.append({"kind": kind, "ref": op["ref"], "name": name, "value": value, "updated": False})
+        elif kind == "delete_no_connect":
+            target_x = float(op["x"])
+            target_y = float(op["y"])
+            tol = float(op.get("tolerance_mm", 0.2))
+            removed = 0
+            for nc in list(sexpr.get_all(tree, "no_connect")):
+                at = _at_xy(nc)
+                if at and abs(at[0] - target_x) <= tol and abs(at[1] - target_y) <= tol:
+                    parent = _find_parent(tree, nc)
+                    if parent is not None:
+                        sexpr.remove_child(parent, nc)
+                        removed += 1
+            if removed == 0:
+                raise ValueError(f"no_connect_not_found near ({target_x}, {target_y})")
+            applied.append({"kind": kind, "at_mm": [target_x, target_y], "removed": removed})
+        elif kind == "move_label":
+            target_uuid = str(op["uuid"])
+            moved = 0
+            for node in [*sexpr.get_all(tree, "global_label"),
+                         *sexpr.get_all(tree, "label"),
+                         *sexpr.get_all(tree, "hierarchical_label")]:
+                uuid_node = sexpr.get_first(node, "uuid")
+                if uuid_node and len(uuid_node) > 1 and str(uuid_node[1]) == target_uuid:
+                    at = sexpr.get_first(node, "at")
+                    if at and len(at) >= 4:
+                        at[1] = str(float(op["x"]))
+                        at[2] = str(float(op["y"]))
+                        moved = 1
+                    break
+            if not moved:
+                raise ValueError(f"label_not_found: {target_uuid}")
+            applied.append({"kind": kind, "uuid": target_uuid, "pos_mm": [op["x"], op["y"]]})
+        elif kind == "delete_label":
+            text = str(op["text"])
+            near = op.get("near_mm")
+            tol = float(op.get("tolerance_mm", 0.5))
+            removed = 0
+            for node in [*sexpr.get_all(tree, "global_label"),
+                         *sexpr.get_all(tree, "label"),
+                         *sexpr.get_all(tree, "hierarchical_label")]:
+                name = None
+                if len(node) > 1 and not isinstance(node[1], list):
+                    name = str(node[1])
+                if name != text:
+                    continue
+                if near is not None:
+                    at = _at_xy(node)
+                    if not at or math.hypot(at[0] - near[0], at[1] - near[1]) > tol:
+                        continue
+                parent = _find_parent(tree, node)
+                if parent is not None:
+                    sexpr.remove_child(parent, node)
+                    removed += 1
+                    if not op.get("all", False):
+                        break
+            if removed == 0:
+                raise ValueError(f"label_not_found: {text}")
+            applied.append({"kind": kind, "text": text, "removed": removed})
+        elif kind == "set_title_block":
+            title = sexpr.get_first(tree, "title_block")
+            if title is None:
+                title = ["title_block"]
+                tree.insert(1, title)
+            for key in ("title", "date", "rev", "company"):
+                if key in op:
+                    existing = sexpr.get_first(title, key)
+                    value = str(op[key])
+                    if existing is not None:
+                        existing[1] = _q(value)
+                    else:
+                        title.append([key, _q(value)])
+            applied.append({"kind": kind, "updated": [k for k in ("title", "date", "rev", "company") if k in op]})
         else:
             raise ValueError(f"unknown_operation: {kind}")
     result = _save(sch, tree, backup, dry_run, expected_revision)

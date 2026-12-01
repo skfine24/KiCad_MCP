@@ -664,7 +664,7 @@ print(json.dumps(out))
 """
 
 _BATCH_SCRIPT = r"""
-import json, math, sys, traceback
+import json, math, re, sys, traceback
 import pcbnew
 
 MM = 1e6
@@ -1205,6 +1205,178 @@ def apply(op):
             "pads": changed,
             "net": net_name,
             "mode": op.get("mode", "full"),
+        }
+    if kind == "move_footprints":
+        moved = []
+        for entry in op["moves"]:
+            fp = find_fp(entry["ref"])
+            if entry.get("x") is not None or entry.get("y") is not None:
+                pos = fp.GetPosition()
+                x = float(entry["x"]) if entry.get("x") is not None else pcbnew.ToMM(pos.x)
+                y = float(entry["y"]) if entry.get("y") is not None else pcbnew.ToMM(pos.y)
+                fp.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+            if entry.get("rotation") is not None:
+                fp.SetOrientationDegrees(float(entry["rotation"]))
+            if entry.get("layer") is not None:
+                lid = layer_id(entry["layer"])
+                if fp.GetLayer() != lid:
+                    pos = fp.GetPosition()
+                    if fp.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu) and lid in (pcbnew.F_Cu, pcbnew.B_Cu):
+                        fp.Flip(pos, False)
+                    else:
+                        fp.SetLayer(lid)
+            pos = fp.GetPosition()
+            moved.append({
+                "ref": fp.GetReference(),
+                "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
+            })
+        return {"moved": len(moved), "footprints": moved}
+    if kind == "resize_via_uuid":
+        # resize a single via by uuid with explicit diameter/drill
+        target = None
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA) and item.m_Uuid.AsString() == op["uuid"]:
+                target = item
+                break
+        if target is None:
+            raise ValueError("via_not_found: {}".format(op["uuid"]))
+        if op.get("diameter") is not None:
+            target.SetWidth(mm(op["diameter"]))
+        if op.get("drill") is not None:
+            target.SetDrill(mm(op["drill"]))
+        return {
+            "uuid": op["uuid"],
+            "diameter_mm": op.get("diameter"),
+            "drill_mm": op.get("drill"),
+        }
+    if kind == "delete_zone_uuid":
+        target = None
+        for zone in board.Zones():
+            if zone.m_Uuid.AsString() == op["uuid"]:
+                target = zone
+                break
+        if target is None:
+            raise ValueError("zone_not_found: {}".format(op["uuid"]))
+        board.Remove(target)
+        _KEEP_ALIVE.append(target)
+        return {"zone_deleted": True, "uuid": op["uuid"]}
+    if kind == "edit_zone_polygon":
+        target = None
+        for zone in board.Zones():
+            if zone.m_Uuid.AsString() == op["uuid"]:
+                target = zone
+                break
+        if target is None:
+            raise ValueError("zone_not_found: {}".format(op["uuid"]))
+        outline = poly_from_points(op["points"])
+        target.SetOutline(outline)
+        _KEEP_ALIVE.append(outline)
+        return {"zone_edited": True, "uuid": op["uuid"], "points": len(op["points"])}
+    if kind == "snap_footprints_to_grid":
+        grid = float(op.get("grid_mm", 1.27))
+        refs = {str(r) for r in (op.get("refs") or [])}
+        pattern = op.get("pattern")
+        snapped = []
+        for fp in board.GetFootprints():
+            ref = fp.GetReference()
+            if refs and ref not in refs:
+                continue
+            if pattern and not re.match(pattern, ref):
+                continue
+            pos = fp.GetPosition()
+            x_mm = pcbnew.ToMM(pos.x)
+            y_mm = pcbnew.ToMM(pos.y)
+            nx = round(x_mm / grid) * grid
+            ny = round(y_mm / grid) * grid
+            if abs(nx - x_mm) > 0.001 or abs(ny - y_mm) > 0.001:
+                fp.SetPosition(pcbnew.VECTOR2I(mm(nx), mm(ny)))
+                snapped.append({"ref": ref, "from": [round(x_mm, 3), round(y_mm, 3)],
+                                "to": [round(nx, 3), round(ny, 3)]})
+        return {"snapped": len(snapped), "footprints": snapped, "grid_mm": grid}
+    if kind == "predict_width_impact":
+        # clearance prediction for a net width change (analysis only)
+        net_name = op["net"]
+        new_width = float(op["width"])
+        half_new = new_width / 2.0
+        clearance = float(op.get("clearance_mm", 0.12))
+        target_segs = []
+        other_segs = []
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                continue
+            if not net_matches(item.GetNetname(), net_name):
+                continue
+            s, e = item.GetStart(), item.GetEnd()
+            seg = {
+                "a": (pcbnew.ToMM(s.x), pcbnew.ToMM(s.y)),
+                "b": (pcbnew.ToMM(e.x), pcbnew.ToMM(e.y)),
+                "w": pcbnew.ToMM(item.GetWidth()),
+                "layer": item.GetLayerName(),
+            }
+            target_segs.append(seg)
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                continue
+            if net_matches(item.GetNetname(), net_name):
+                continue
+            s, e = item.GetStart(), item.GetEnd()
+            seg = {
+                "a": (pcbnew.ToMM(s.x), pcbnew.ToMM(s.y)),
+                "b": (pcbnew.ToMM(e.x), pcbnew.ToMM(e.y)),
+                "w": pcbnew.ToMM(item.GetWidth()),
+                "layer": item.GetLayerName(),
+                "net": item.GetNetname(),
+            }
+            other_segs.append(seg)
+
+        def pt_seg_dist(px, py, ax, ay, bx, by):
+            dx, dy = bx - ax, by - ay
+            if dx == dy == 0:
+                return math.hypot(px - ax, py - ay)
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+            return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+        violations = 0
+        checked = 0
+        examples = []
+        for seg in target_segs:
+            half_old = seg["w"] / 2.0
+            added = half_new - half_old
+            if added <= 0:
+                continue
+            checked += 1
+            for other in other_segs:
+                if other["layer"] != seg["layer"]:
+                    continue
+                d = min(
+                    pt_seg_dist(seg["a"][0], seg["a"][1], other["a"][0], other["a"][1], other["b"][0], other["b"][1]),
+                    pt_seg_dist(seg["b"][0], seg["b"][1], other["a"][0], other["a"][1], other["b"][0], other["b"][1]),
+                    pt_seg_dist(other["a"][0], other["a"][1], seg["a"][0], seg["a"][1], seg["b"][0], seg["b"][1]),
+                    pt_seg_dist(other["b"][0], other["b"][1], seg["a"][0], seg["a"][1], seg["b"][0], seg["b"][1]),
+                )
+                if d - other["w"] / 2.0 < added + clearance:
+                    violations += 1
+                    if len(examples) < 5:
+                        examples.append({
+                            "segment_mm": [[round(seg["a"][0], 2), round(seg["a"][1], 2)],
+                                           [round(seg["b"][0], 2), round(seg["b"][1], 2)]],
+                            "against_net": other["net"],
+                            "layer": other["layer"],
+                        })
+                    break
+        return {
+            "net": net_name,
+            "new_width_mm": new_width,
+            "segments_checked": checked,
+            "predicted_violations": violations,
+            "examples": examples,
+            "recommendation": (
+                "reroute with the new width (clear_routing + autoroute)"
+                if violations > 20 else
+                "in-place widening is feasible"
+                if violations == 0 else
+                "minor rerouting needed"
+            ),
         }
     raise ValueError("unknown_operation: {}".format(kind))
 
@@ -2028,6 +2200,65 @@ def move_footprint(
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,
+    )
+
+
+def move_footprints(
+    pcb_path: str | Path,
+    moves: list[dict],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+    refill: bool = False,
+) -> dict:
+    """Move/rotate/flip several footprints in one transaction.
+
+    Each entry in ``moves`` is ``{ref, x_mm?, y_mm?, rotation?, layer?}``.
+    One revision guard, one save — much faster than repeated
+    ``move_footprint`` calls for bulk placement work.
+    """
+    if not isinstance(moves, list) or not moves:
+        raise ValueError("moves must be a non-empty list")
+    operations = []
+    for entry in moves:
+        op = {"kind": "move_footprint", "ref": str(entry["ref"])}
+        if entry.get("x_mm") is not None:
+            op["x"] = float(entry["x_mm"])
+        if entry.get("y_mm") is not None:
+            op["y"] = float(entry["y_mm"])
+        if entry.get("rotation") is not None:
+            op["rotation"] = float(entry["rotation"])
+        if entry.get("layer") is not None:
+            op["layer"] = str(entry["layer"])
+        operations.append(op)
+    return pcb_batch(
+        pcb_path,
+        operations,
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+        refill=refill,
+    )
+
+
+def predict_width_impact(
+    pcb_path: str | Path,
+    net: str,
+    width: float,
+    clearance_mm: float = 0.12,
+) -> dict:
+    """Predict clearance violations before changing a net's track width.
+
+    Returns the number of segments that would violate clearance at the new
+    width, so the caller knows whether in-place widening works or a reroute
+    is needed.
+    """
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "predict_width_impact", "net": net, "width": float(width),
+          "clearance_mm": float(clearance_mm)}],
+        dry_run=True,
+        backup=False,
     )
 
 

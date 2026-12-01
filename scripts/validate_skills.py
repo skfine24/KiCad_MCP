@@ -116,8 +116,8 @@ def main() -> int:
     errors: list[str] = []
     tools = registered_tools()
 
-    if len(tools) != 121:
-        errors.append(f"expected 121 registered tools, found {len(tools)}")
+    if len(tools) != 132:
+        errors.append(f"expected 132 registered tools, found {len(tools)}")
 
     for skill_id in SKILL_IDS:
         path = SKILLS_DIR / skill_id / "SKILL.md"
