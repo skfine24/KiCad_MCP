@@ -1,3 +1,58 @@
+# 2026-12-01: KiCad MCP server v0.9.7 (PCB engineering skill suite)
+
+## Summary
+
+- Added six OpenCode skills under `skills/`: `general-pcb-design` (foundational
+  standard), `drone-pcb-design`, and the review skills `pcb-schematic-review`,
+  `pcb-placement-review`, `pcb-routing-review`, `pcb-manufacturing-review`.
+- Added `scripts/install_skills.ps1`: install/update modes, dry-run, `-Force`
+  approval, unrelated-skill preservation and post-install verification.
+- Added `scripts/validate_skills.py`: frontmatter, skill ID, general-standard
+  reference and MCP tool-name validation against the live 121-tool registry.
+- Added `docs/SKILLS.md`: architecture, 9-stage workflow, MCP tool mapping,
+  installation, invocation, safety and validation report.
+- Extended `tests/test_encoding.py` to cover `skills/`, `docs/` and `scripts/`.
+- Added `tests/test_skills.py` (3 tests).
+- README: v0.9.7 release notes and PCB engineering skills section.
+- No server tool behavior changed; the registry remains 121 tools.
+
+## Files Changed
+
+- `skills/*/SKILL.md` (6 new)
+- `scripts/install_skills.ps1` (new)
+- `scripts/validate_skills.py` (new)
+- `docs/SKILLS.md` (new)
+- `tests/test_skills.py` (new)
+- `tests/test_encoding.py`
+- `src/kicad_mcp/__init__.py`
+- `README.md`
+- `log.md`
+
+## Reason
+
+The PCB engineering rules were previously ad-hoc prompt text. Encoding them as
+OpenCode skills makes the review workflow discoverable, repeatable and
+auditable, and keeps the read-only/authorization gates explicit.
+
+## Root Cause / Gap
+
+- No repository-managed skill source; skills lived only in the user's global
+  OpenCode directory.
+- No installer, no frontmatter/tool-name validation and no documentation of the
+  9-stage review workflow.
+- The encoding guard did not cover `skills/`, `docs/` or `scripts/`.
+
+## Validation
+
+- `python scripts/validate_skills.py`: `OK: 6 skills, 121 registered tools, all
+  frontmatter and tool references valid`.
+- `python scripts/check_release.py`: `OK: version 0.9.7, 121 tools`.
+- `pytest -q --basetemp <writable-temp>`: 63 passed.
+- Installer: dry-run, install, re-install, update-without-approval and
+  update-with-`-Force` all verified 6/6; the unrelated `kicad` skill was
+  preserved.
+- No MCP server tool changes; 121-tool registry unchanged.
+
 # 2026-11-30: Hardcoding cleanup (env vars, constants, single version source)
 
 ## Summary
