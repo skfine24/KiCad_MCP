@@ -315,7 +315,7 @@ Validation date: 2026-12-01. Environment: Windows, KiCad_MCP v0.9.7,
 |---|---|---|
 | Skill frontmatter, IDs, general-standard reference, tool names | `python scripts/validate_skills.py` | **PASS** — `OK: 6 skills, 121 registered tools, all frontmatter and tool references valid` |
 | Release metadata (README version and tool count) | `python scripts/check_release.py` | **PASS** — `OK: version 0.9.7, 121 tools` |
-| Unit and regression tests | `pytest -q --basetemp <writable-temp>` | **PASS** — 63 passed |
+| Unit and regression tests | `pytest -q --basetemp <writable-temp>` | **PASS** — 65 passed |
 | Installer: dry-run | `install_skills.ps1 -DryRun` | **PASS** — 6 planned, `kicad` untouched |
 | Installer: install | `install_skills.ps1` | **PASS** — 6 installed, 6/6 verified |
 | Installer: re-install | `install_skills.ps1` | **PASS** — 6 skipped, 6/6 verified |
@@ -329,10 +329,11 @@ Notes:
   (`%LOCALAPPDATA%\Temp\pytest-of-<user>`) returned a Windows `PermissionError`
   in this environment. The suite passed with `--basetemp` pointed at a writable
   directory. This is an environment issue, not a code failure.
-- The MCP server tool registry is unchanged at 121 tools; no server behavior was
-  modified for this release.
-- The skill suite is documentation and workflow only. It does not add MCP tools,
-  change tool schemas or alter KiCad files.
+- The MCP server tool registry is unchanged at 121 tools; the CPL THT detection
+  behavior was improved in this release.
+- The skill suite itself is documentation and workflow only. It adds no MCP
+  tools and does not change tool schemas; the v0.9.7 release also includes the
+  CPL THT detection fix.
 
 ## 10. Maintenance
 

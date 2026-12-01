@@ -14,7 +14,10 @@
 - Extended `tests/test_encoding.py` to cover `skills/`, `docs/` and `scripts/`.
 - Added `tests/test_skills.py` (3 tests).
 - README: v0.9.7 release notes and PCB engineering skills section.
-- No server tool behavior changed; the registry remains 121 tools.
+- Included the CPL THT detection fix: explicit `smd` attr wins, `np_thru_hole`
+  pads ignored, `*.Cu` required for plated THT; regression tests added.
+- Tool registry remains 121 tools; the CPL THT classification behavior is
+  improved.
 
 ## Files Changed
 
@@ -24,6 +27,7 @@
 - `docs/SKILLS.md` (new)
 - `tests/test_skills.py` (new)
 - `tests/test_encoding.py`
+- `src/kicad_mcp/cpl.py`, `tests/test_cpl.py` (CPL THT fix)
 - `src/kicad_mcp/__init__.py`
 - `README.md`
 - `log.md`
@@ -47,11 +51,11 @@ auditable, and keeps the read-only/authorization gates explicit.
 - `python scripts/validate_skills.py`: `OK: 6 skills, 121 registered tools, all
   frontmatter and tool references valid`.
 - `python scripts/check_release.py`: `OK: version 0.9.7, 121 tools`.
-- `pytest -q --basetemp <writable-temp>`: 63 passed.
+- `pytest -q --basetemp <writable-temp>`: 65 passed.
 - Installer: dry-run, install, re-install, update-without-approval and
   update-with-`-Force` all verified 6/6; the unrelated `kicad` skill was
   preserved.
-- No MCP server tool changes; 121-tool registry unchanged.
+- 121-tool registry unchanged; the CPL THT fix is covered by regression tests.
 
 # 2026-11-30: Hardcoding cleanup (env vars, constants, single version source)
 
@@ -1235,3 +1239,38 @@ mirror that must be reproduced to compare pad-1 positions.
   - LED1-LED4: `pad1_net=GND`, `pad2_net=LEDx_A`, CPL rotation 0.
 - `manufacturing_profile` on the KiCad demo: CPL export included in the
   manifest; `pytest` manufacturing test passes.
+
+# 2026-11-30: KiCad MCP v0.9.6 hotfix: CPL THT detection
+
+## Summary
+Fixed the CPL THT classification so an explicit `smd` attr wins and NPTH
+pads no longer mark a footprint as through-hole.  `verify_cpl` now accepts
+the drone ESP32-2 CPL again (90/90).
+
+## Files Changed
+- `src/kicad_mcp/cpl.py`: `Footprint.through_hole` trusts an explicit `smd`
+  attr, ignores `np_thru_hole` pads, and only treats `*.Cu` (or F.Cu+B.Cu)
+  as a plated through-hole pad; the pad parser stores the pad type.
+- `tests/test_cpl.py`: two regression tests for a mixed SMD/THT footprint
+  with an explicit `smd` attr and for an NPTH `*.Mask`-only pad.
+- `log.md`: this entry.
+
+## Reason
+v0.9.6's pad-based THT detection overrode explicit `smd` attrs and treated
+`*.Mask` as a copper wildcard, so the drone ESP32-2 CPL reported J1 and SW3
+as `extra_in_cpl` (expected 88 vs 90 rows).
+
+## Root Cause
+- `through_hole` checked `any(layer.startswith("*."))`, which matched
+  `*.Mask`; SW3's NPTH mounting holes use `*.Mask` only.
+- The pad fallback ran even when the footprint already declared `(attr smd)`;
+  J1 (USB-C with THT shield pads) and SW3 were both classified as THT.
+
+## Validation
+- `pytest tests/test_cpl.py -q`: 12 passed.
+- `pytest tests -q`: 62 passed.
+- Drone ESP32-2 `verify_cpl`: `ok:true`, 90/90 matched, 0 extra, 0
+  position/rotation/layer errors, polarity 32/32.
+- J1/SW3 now classify as `smd` (`through_hole` false); M1 stays THT.
+- The running MCP server still uses the pre-hotfix module; restart the
+  OpenCode MCP client to expose the fix through `verify_cpl`.

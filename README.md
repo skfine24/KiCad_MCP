@@ -36,8 +36,11 @@ polarity verifier.
 - **Skill validator**: `scripts/validate_skills.py` checks frontmatter, skill
   IDs, the `general-pcb-design` reference and every backticked MCP tool name
   against the live 121-tool registry.
-- **No server tool behavior changed**: the MCP server still exposes the same
-  121 tools.
+- **CPL THT detection fix**: an explicit `smd` attribute now wins over
+  pad-layer heuristics, `np_thru_hole` pads are ignored, and only `*.Cu`
+  (or F.Cu+B.Cu) marks a pad as plated through-hole. Regression tests added.
+- **Tool registry unchanged**: the MCP server still exposes the same 121
+  tools; the CPL THT classification behavior is improved.
 
 ## What's new in v0.9.6
 
@@ -504,7 +507,7 @@ requires the credential file above.
 
 | Version | Change |
 |---|---|
-| 0.9.7 | PCB engineering skill suite (6 OpenCode skills), `scripts/install_skills.ps1`, `scripts/validate_skills.py`, `docs/SKILLS.md`; no server tool changes |
+| 0.9.7 | PCB engineering skill suite (6 OpenCode skills), `scripts/install_skills.ps1`, `scripts/validate_skills.py`, `docs/SKILLS.md`; CPL THT detection fix (explicit `smd`, NPTH handling); 121 tools unchanged |
 | 0.9.6 | Board-query/bulk-edit tools, LCSC catalog/package/stock filters, schematic pin positions + `sch_batch`, CPL THT detection from pads, `check_autorouter` (Freerouting 2.6.0+/Java 25+ with manual install guide), `autoroute` refuses older JARs; DeviceMart removed |
 | 0.9.5 | CPL export `export_cpl` (bottom mirror + vendor rotation DB + per-footprint offsets + polarity audit); CPL verification `verify_cpl` (placement/rotation/layer/BOM/pin-1 check); manufacturing profile exports CPL |
 | 0.9.4 | Silkscreen check `check_silk_overlaps` (overlaps, coincident duplicates, close pairs, silk over pads); 3D-model Y-axis fix in body overlap check; `find_net` creates missing nets |

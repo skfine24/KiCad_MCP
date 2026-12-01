@@ -346,3 +346,77 @@ def test_through_hole_detected_from_pads_without_attr(tmp_path):
     assert by_ref["J1"].smd is False
     assert by_ref["R1"].through_hole is False
     assert by_ref["R1"].smd is False
+
+
+MIXED_SMD_THT_TEXT = """(kicad_pcb
+  (version 20260206)
+  (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (aux_axis_origin 0 0))
+  (gr_rect (start 0 0) (end 40 30)
+    (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12"
+    (layer "F.Cu")
+    (at 10 10)
+    (attr smd)
+    (property "Reference" "J1" (at 0 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1))))
+    (property "Value" "USB_C" (at 0 0 0) (layer "F.Fab")
+      (effects (font (size 1 1))))
+    (pad "A1" smd roundrect (at -1 0) (size 0.6 0.7)
+      (layers "F.Cu" "F.Mask" "F.Paste") (net "GND"))
+    (pad "SH" thru_hole oval (at 0 0) (size 0.6 1.7) (drill 0.6)
+      (layers "*.Cu" "*.Mask") (net "GND"))
+  )
+)
+"""
+
+
+def test_explicit_smd_attr_wins_over_tht_pads(tmp_path):
+    pcb = tmp_path / "mixed-smd-tht.kicad_pcb"
+    pcb.write_text(MIXED_SMD_THT_TEXT, encoding="utf-8")
+    data = cpl._parse_pcb(pcb)
+    by_ref = {fp.reference: fp for fp in data["footprints"]}
+    assert by_ref["J1"].through_hole is False
+    assert by_ref["J1"].smd is True
+
+
+NPTH_MASK_ONLY_TEXT = """(kicad_pcb
+  (version 20260206)
+  (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (aux_axis_origin 0 0))
+  (gr_rect (start 0 0) (end 40 30)
+    (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Switch:SW_Slide_MSK12C02"
+    (layer "F.Cu")
+    (at 10 10)
+    (property "Reference" "SW1" (at 0 0 0) (layer "F.SilkS")
+      (effects (font (size 1 1))))
+    (property "Value" "MSK12C02" (at 0 0 0) (layer "F.Fab")
+      (effects (font (size 1 1))))
+    (pad "1" smd roundrect (at -1 0) (size 0.6 0.7)
+      (layers "F.Cu" "F.Mask" "F.Paste") (net "PWR_EN"))
+    (pad "" np_thru_hole circle (at 0 0) (size 0.85 0.85) (drill 0.85)
+      (layers "*.Mask"))
+  )
+)
+"""
+
+
+def test_npth_mask_only_is_not_through_hole(tmp_path):
+    pcb = tmp_path / "npth-mask.kicad_pcb"
+    pcb.write_text(NPTH_MASK_ONLY_TEXT, encoding="utf-8")
+    data = cpl._parse_pcb(pcb)
+    by_ref = {fp.reference: fp for fp in data["footprints"]}
+    assert by_ref["SW1"].through_hole is False
