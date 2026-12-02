@@ -196,6 +196,10 @@ def stage_local(path: str | Path, suffix: str | None = None) -> Path:
     project = source.with_suffix(".kicad_pro")
     if project.is_file():
         shutil.copy2(project, staging.with_suffix(".kicad_pro"))
+    for name in ("fp-lib-table", "sym-lib-table"):
+        src = source.parent / name
+        if src.is_file():
+            shutil.copy2(src, _STAGE_DIR / name)
     return staging
 
 

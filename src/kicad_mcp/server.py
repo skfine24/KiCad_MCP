@@ -545,6 +545,45 @@ def sch_batch(
 
 
 @mcp.tool(annotations=WRITE)
+def move_wire_endpoint(
+    schematic_path: str,
+    uuid: str,
+    to_mm: list[float],
+    end: str = "end",
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Move one endpoint of an existing schematic wire (``end``: start or end)."""
+    return sch_edit.sch_batch(
+        _resolve(schematic_path),
+        [{"kind": "move_wire_endpoint", "uuid": uuid, "to_mm": to_mm, "end": end}],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def set_wire(
+    schematic_path: str,
+    uuid: str,
+    points: list[list[float]],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set both endpoints of an existing schematic wire explicitly."""
+    return sch_edit.sch_batch(
+        _resolve(schematic_path),
+        [{"kind": "set_wire", "uuid": uuid, "points": points}],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
 def sch_delete_item(
     schematic_path: str,
     item_uuid: str | None = None,
@@ -717,6 +756,57 @@ def trace_net(
 
 
 @mcp.tool(annotations=READ_ONLY)
+def trace_schematic_pin(
+    schematic_path: str,
+    ref: str,
+    pin: str,
+    refresh: bool = True,
+    expected_revision: str | None = None,
+) -> dict:
+    """Return the net and all connected pins for one schematic symbol pin.
+
+    This is the pin-first counterpart of ``trace_net`` and is useful for
+    finding hidden connections (for example a connector power pin wired
+    directly to a regulator output).
+    """
+    sch = _resolve(schematic_path)
+    netlist = _netlist_for(sch, refresh=refresh, expected_revision=expected_revision)
+    data = sch_parser.read_netlist(netlist["netlist"])
+    for net in data["nets"]:
+        for node in net.get("nodes", []):
+            if str(node.get("ref")) == str(ref) and str(node.get("pin")) == str(pin):
+                return {
+                    "ref": ref,
+                    "pin": str(pin),
+                    "net": net["name"],
+                    "nodes": net["nodes"],
+                    "netlist": netlist["netlist"],
+                    "exported": netlist["exported"],
+                    "stale": netlist["stale"],
+                    "source_revision": netlist["source_revision"],
+                    "netlist_revision": netlist["netlist_revision"],
+                }
+    return {
+        "ref": ref,
+        "pin": str(pin),
+        "error": "pin_not_found",
+        "netlist": netlist["netlist"],
+        "exported": netlist["exported"],
+        "stale": netlist["stale"],
+        "source_revision": netlist["source_revision"],
+        "netlist_revision": netlist["netlist_revision"],
+    }
+
+
+@mcp.tool(annotations=READ_ONLY)
+def netlist_diff(old_netlist_path: str, new_netlist_path: str) -> dict:
+    """Compare two KiCad netlist files and report added/removed/changed nets."""
+    return sch_parser.diff_netlists(
+        _resolve(old_netlist_path), _resolve(new_netlist_path)
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
 def run_erc(
     schematic_path: str,
     report_dir: str | None = None,
@@ -829,8 +919,10 @@ def export_gerbers(
     """Export Gerber files from a PCB.
 
     layers is a comma-separated list. profile='standard' selects the
-    manufacturing layer set (no Adhesive/Courtyard/Fab/Margin/User layers).
+    manufacturing layer set (no Adhesive/Courtyard/Fab/Margin/User layers) and
+    automatically includes every inner copper layer (In1.Cu, In2.Cu, ...).
     layers=None with profile=None keeps kicad-cli's default (all layers).
+    The result includes a manifest and stale_files for output cleanup.
     """
     return kicad_cli.export_gerbers(
         _resolve(pcb_path),
@@ -847,12 +939,16 @@ def export_drill(
     pcb_path: str,
     output_dir: str | None = None,
     generate_map: bool = False,
-    map_format: str = "gerber",
+    map_format: str = "pdf",
     separate_th: bool = False,
     generate_report: bool = False,
     report_path: str | None = None,
 ) -> dict:
-    """Export Excellon drill files from a PCB."""
+    """Export Excellon drill files from a PCB.
+
+    When ``generate_map`` is true, ``map_format`` must be one of
+    ``pdf``, ``gerberx2``, ``ps``, ``dxf`` or ``svg``.
+    """
     return kicad_cli.export_drill(
         _resolve(pcb_path),
         output_dir,
@@ -1414,10 +1510,11 @@ def pcb_batch(
 
     Supported kinds and their parameters:
 
-    - ``add_tracks``: points ([[x,y],...]), layer, width, net
-    - ``add_via``: x, y, net, diameter, drill
+    - ``add_tracks``: points ([[x,y],...]), layer, width, net (must exist)
+    - ``add_via``: x, y, net (must exist), diameter, drill
     - ``delete_tracks``: uuids
-    - ``trim_track``: uuid, from_mm, to_mm
+    - ``trim_track``: uuid, from_mm, to_mm, keep_mm (optional)
+    - ``set_track``: uuid, start_mm, end_mm
     - ``set_track_width``: width, and uuids, or net/layer filters
     - ``set_pad_net``: ref, pad, net
     - ``set_footprint_value``: ref, value
@@ -1427,7 +1524,10 @@ def pcb_batch(
       rotation, pad_nets ({"1": "GND"}). A footprint placed on ``B.Cu`` is flipped
       so pads and graphics move to the back layers.
     - ``delete_footprint``: ref
-    - ``set_zone_connection``: mode, target (pad: ref/pad, or zone: zone_index)
+    - ``move_board_text``: uuid, x, y, rotation
+    - ``delete_board_text``: uuid
+    - ``set_zone_connection``: mode (full/thermal/none/tht_thermal/inherited),
+      target (pad: ref/pad, or zone: zone_index)
     - ``add_zone``: net, layers, points, priority, clearance, min_thickness,
       fill_mode, pad_connection, island_removal, min_island_area_mm2
     - ``add_keepout``: layers, points, tracks, vias, pads, zone_fills, footprints
@@ -1543,18 +1643,21 @@ def move_footprint(
     x_mm: float | None = None,
     y_mm: float | None = None,
     rotation: float | None = None,
+    layer: str | None = None,
     backup: bool = True,
     dry_run: bool = False,
     expected_revision: str | None = None,
 ) -> dict:
-    """Move and/or rotate a placed footprint.
+    """Move/rotate/flip a placed footprint.
 
     Omitted coordinates keep the current value.  ``rotation`` is absolute in
-    degrees (counter-clockwise), not a delta.
+    degrees (counter-clockwise), not a delta.  Passing ``layer`` moves the
+    footprint to F.Cu or B.Cu and flips pads/graphics to that side.
     """
     return pcb_edit.move_footprint(
         _resolve(pcb_path), ref, x_mm=x_mm, y_mm=y_mm, rotation=rotation,
-        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+        layer=layer, backup=backup, dry_run=dry_run,
+        expected_revision=expected_revision,
     )
 
 
@@ -1664,6 +1767,39 @@ def add_board_text(
         _resolve(pcb_path), text, x_mm, y_mm, layer=layer,
         size_mm=size_mm, thickness_mm=thickness_mm, rotation=rotation,
         mirror=mirror, backup=backup, dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def move_board_text(
+    pcb_path: str,
+    uuid: str,
+    x_mm: float | None = None,
+    y_mm: float | None = None,
+    rotation: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Move/rotate an existing board-level text by UUID."""
+    return pcb_edit.move_board_text(
+        _resolve(pcb_path), uuid, x_mm=x_mm, y_mm=y_mm, rotation=rotation,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def delete_board_text(
+    pcb_path: str,
+    uuid: str,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Delete an existing board-level text by UUID."""
+    return pcb_edit.delete_board_text(
+        _resolve(pcb_path), uuid, backup=backup, dry_run=dry_run,
         expected_revision=expected_revision,
     )
 
@@ -2061,14 +2197,45 @@ def trim_track(
     uuid: str,
     from_mm: list[float],
     to_mm: list[float],
+    keep_mm: list[float] | None = None,
     backup: bool = True,
+    dry_run: bool = False,
     expected_revision: str | None = None,
 ) -> dict:
-    """Move the track endpoint nearest to from_mm to to_mm (mm), keeping the other end. Saves in place with a timestamped .bak backup by default."""
+    """Move one endpoint of a track to ``to_mm``.
+
+    By default the endpoint nearest ``from_mm`` is moved and the other end is
+    kept.  Pass ``keep_mm`` to specify the endpoint that must stay fixed; the
+    other endpoint is moved to ``to_mm``.  The operation fails if ``from_mm``
+    is not within 0.25 mm of an endpoint or if the result would collapse.
+    """
     pcb = _resolve(pcb_path)
     if expected_revision and not paths.revision_matches(pcb, expected_revision):
         raise RuntimeError("revision mismatch: pcb changed since it was read")
-    return pcb_edit.trim_track(pcb, uuid, from_mm, to_mm, backup=backup)
+    return pcb_edit.trim_track(
+        pcb, uuid, from_mm, to_mm, keep_mm=keep_mm,
+        backup=backup, dry_run=dry_run, expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def set_track(
+    pcb_path: str,
+    uuid: str,
+    start_mm: list[float],
+    end_mm: list[float],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set both endpoints of a track explicitly (safer than trim_track)."""
+    pcb = _resolve(pcb_path)
+    if expected_revision and not paths.revision_matches(pcb, expected_revision):
+        raise RuntimeError("revision mismatch: pcb changed since it was read")
+    return pcb_edit.set_track(
+        pcb, uuid, start_mm, end_mm, backup=backup, dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
 
 
 @mcp.tool(annotations=WRITE)
@@ -2090,7 +2257,12 @@ def prune_dangling(
 
 @mcp.tool
 def edit_begin(pcb_path: str) -> dict:
-    """Copy a PCB to a fast local staging file for editing (useful for slow or network paths). Edit the staging copy, then apply it with edit_commit."""
+    """Copy a PCB to a fast local staging file for editing (useful for slow or network paths).
+
+    The sibling ``.kicad_pro`` and ``fp-lib-table``/``sym-lib-table`` are copied
+    alongside so DRC and zone refill use the project's netclasses and design
+    rules. Edit the staging copy, then apply it with ``edit_commit``.
+    """
     return pcb_edit.edit_begin(_resolve(pcb_path))
 
 
@@ -2102,7 +2274,11 @@ def edit_commit(
     expected_revision: str | None = None,
     confirm: bool = False,
 ) -> dict:
-    """Atomically copy an edited staging PCB back over its source/target with an optional backup."""
+    """Atomically copy an edited staging PCB back over its source/target.
+
+    ``expected_revision`` is checked against the **target** file, not the
+    staging file.  A timestamped backup of the target is created by default.
+    """
     _require_confirm(confirm, "edit_commit")
     return pcb_edit.edit_commit(
         staging_path,

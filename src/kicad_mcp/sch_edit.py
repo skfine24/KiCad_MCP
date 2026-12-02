@@ -678,10 +678,11 @@ def sch_batch(
 ) -> dict:
     """Apply several schematic edits in one load/save.
 
-    Operation kinds: add_symbol, add_wire, add_label, add_no_connect,
-    add_property, delete_no_connect, move_label, delete_label,
-    set_title_block, set_value, set_property and set_properties.  A failure
-    on any operation aborts the whole batch before the file is written.
+    Operation kinds: add_symbol, add_wire, move_wire_endpoint, set_wire,
+    add_label, add_no_connect, add_property, delete_no_connect, move_label,
+    delete_label, set_title_block, set_value, set_property and set_properties.
+    A failure on any operation aborts the whole batch before the file is
+    written.
     """
     if not isinstance(operations, list) or not operations:
         raise ValueError("operations must be a non-empty list")
@@ -708,6 +709,61 @@ def sch_batch(
         elif kind == "add_wire":
             uuids = _add_wire_nodes(tree, op["points"])
             applied.append({"kind": kind, "segments": len(uuids), "uuids": uuids})
+        elif kind in ("move_wire_endpoint", "set_wire"):
+            target_uuid = str(op["uuid"])
+            wire_node = None
+            for node in sexpr.get_all(tree, "wire"):
+                uu = sexpr.get_first(node, "uuid")
+                if uu and len(uu) > 1 and str(uu[1]) == target_uuid:
+                    wire_node = node
+                    break
+            if wire_node is None:
+                raise ValueError(f"wire_not_found: {target_uuid}")
+            pts = sexpr.get_first(wire_node, "pts")
+            xys = [
+                p for p in (pts[1:] if pts else [])
+                if isinstance(p, list) and p and p[0] == "xy"
+            ]
+            if len(xys) != 2:
+                raise ValueError(f"wire_needs_two_points: {target_uuid}")
+            if kind == "set_wire":
+                points = op["points"]
+                if len(points) != 2:
+                    raise ValueError("set_wire needs exactly two points")
+                new_points = [
+                    [float(points[0][0]), float(points[0][1])],
+                    [float(points[1][0]), float(points[1][1])],
+                ]
+            else:
+                end = str(op.get("end", "end"))
+                to = op["to_mm"]
+                new_points = [
+                    [float(xys[0][1]), float(xys[0][2])],
+                    [float(xys[1][1]), float(xys[1][2])],
+                ]
+                if end in ("start", "0"):
+                    new_points[0] = [float(to[0]), float(to[1])]
+                elif end in ("end", "1"):
+                    new_points[1] = [float(to[0]), float(to[1])]
+                else:
+                    raise ValueError("end must be start or end")
+            for xy, point in zip(xys, new_points):
+                xy[1] = str(float(point[0]))
+                xy[2] = str(float(point[1]))
+            length = (
+                (new_points[1][0] - new_points[0][0]) ** 2
+                + (new_points[1][1] - new_points[0][1]) ** 2
+            ) ** 0.5
+            if length < 0.01:
+                raise ValueError(f"wire_would_collapse: {target_uuid}")
+            applied.append(
+                {
+                    "kind": kind,
+                    "uuid": target_uuid,
+                    "points": new_points,
+                    "length_mm": round(length, 4),
+                }
+            )
         elif kind == "add_label":
             token = _add_label_node(
                 tree,

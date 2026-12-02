@@ -237,7 +237,7 @@ def _model_root() -> Path | None:
     return None
 
 
-def _expand_model(filename: str) -> str:
+def _expand_model(filename: str, project_dir: str | Path | None = None) -> str:
     if not filename:
         return ""
     root = _model_root()
@@ -245,7 +245,9 @@ def _expand_model(filename: str) -> str:
     for token in ("${KICAD10_3DMODEL_DIR}", "${KICAD9_3DMODEL_DIR}", "${KISYS3DMOD}"):
         if token in text and root is not None:
             text = text.replace(token, str(root))
-    return text
+    if project_dir and "${KIPRJMOD}" in text:
+        text = text.replace("${KIPRJMOD}", str(project_dir))
+    return str(Path(text)) if text else ""
 
 
 def _run(pcb_path: str | Path, min_edge_clearance_mm: float) -> dict:
@@ -264,7 +266,7 @@ def _run(pcb_path: str | Path, min_edge_clearance_mm: float) -> dict:
     data = result["result"]
     for row in data.get("footprints", []):
         for model in row.get("models", []):
-            expanded = _expand_model(model.get("filename") or "")
+            expanded = _expand_model(model.get("filename") or "", str(pcb.parent))
             model["expanded"] = expanded
             model["exists"] = bool(expanded and Path(expanded).is_file())
     return {"ok": True, "result": data}
