@@ -20,6 +20,7 @@ from pathlib import Path
 from . import kicad_cli, paths
 
 _DEFAULT_TIMEOUT = 300.0
+_CONNECTION_MODES = {"full", "thermal", "none", "tht_thermal", "inherited"}
 
 _ADD_TRACKS_SCRIPT = r"""
 import json, math, sys
@@ -62,8 +63,9 @@ try:
     _raw = p["net"]
     for _candidate in (_raw, _raw.lstrip("/"), "/" + _raw.lstrip("/")):
         net = board.FindNet(_candidate)
-        if net is not None:
+        if net is not None and net.GetNetname().lstrip("/") == _candidate.lstrip("/"):
             break
+        net = None
     if net is None:
         names = set()
         for t in board.GetTracks():
@@ -120,8 +122,9 @@ try:
     _raw = p["net"]
     for _candidate in (_raw, _raw.lstrip("/"), "/" + _raw.lstrip("/")):
         net = board.FindNet(_candidate)
-        if net is not None:
+        if net is not None and net.GetNetname().lstrip("/") == _candidate.lstrip("/"):
             break
+        net = None
     if net is None:
         names = set()
         for t in board.GetTracks():
@@ -241,11 +244,15 @@ try:
                 fields[name] = fp.GetFieldText(name)
             except Exception:
                 fields[name] = ""
+        try:
+            models = [{"filename": str(model.m_Filename)} for model in fp.Models()]
+        except Exception:
+            models = []
         return {
             "reference": fp.GetReference(),
             "lib_id": fp.GetFPIDAsString(),
             "value": fp.GetValue(),
-            "layer": fp.GetLayerName(),
+            "layer": layer_name(fp.GetLayer()),
             "position_mm": [round(pos.x / MM, 4), round(pos.y / MM, 4)],
             "orientation_deg": fp.GetOrientationDegrees(),
             "attributes": attrs,
@@ -253,6 +260,7 @@ try:
             "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
                         round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
             "fields": fields,
+            "models": models,
             "pads": [pad_dict(pad) for pad in fp.Pads()],
         }
 
@@ -289,7 +297,7 @@ try:
                 "reference": fp.GetReference(),
                 "position_mm": [round(fp.GetPosition().x / MM, 4), round(fp.GetPosition().y / MM, 4)],
                 "orientation_deg": fp.GetOrientationDegrees(),
-                "layer": fp.GetLayerName(),
+                "layer": layer_name(fp.GetLayer()),
                 "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
                             round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
             }
@@ -664,7 +672,7 @@ print(json.dumps(out))
 """
 
 _BATCH_SCRIPT = r"""
-import json, math, sys, traceback
+import json, math, re, sys, traceback
 import pcbnew
 
 MM = 1e6
@@ -714,6 +722,15 @@ def layer_id(name):
     return pcbnew.GetLayer(name)
 
 
+def layer_name(layer):
+    # FOOTPRINT.GetLayerName() returns top_layer/bottom_layer in KiCad 10;
+    # map the numeric layer id to the board copper layer name instead.
+    try:
+        return pcbnew.LayerName(layer)
+    except Exception:
+        return str(layer)
+
+
 def layer_set(names):
     result = pcbnew.LSET()
     for name in names:
@@ -751,6 +768,18 @@ def find_net(name):
     return net
 
 
+def find_net_strict(name):
+    # Resolve an existing net by name; never create a new net.
+    # FindNet can return a net whose stored name differs from the requested
+    # name (for example a sheet-path prefix).  For tracks and vias a silent
+    # mismatch corrupts the netlist, so verify the resolved name and fail loudly.
+    for candidate in _net_candidates(name):
+        net = board.FindNet(candidate)
+        if net is not None and net_matches(net.GetNetname(), name):
+            return net
+    raise ValueError("net_not_found: {}".format(name))
+
+
 def find_fp(ref):
     for fp in board.GetFootprints():
         if fp.GetReference() == ref:
@@ -783,7 +812,7 @@ def poly_from_points(points):
 def apply(op):
     kind = op["kind"]
     if kind == "add_tracks":
-        net = find_net(op["net"])
+        net = find_net_strict(op["net"])
         lid = layer_id(op["layer"])
         points = op["points"]
         if len(points) < 2:
@@ -798,10 +827,15 @@ def apply(op):
             track.SetNetCode(net.GetNetCode())
             board.Add(track)
             _KEEP_ALIVE.append(track)
+            if not net_matches(track.GetNetname(), op["net"]):
+                board.Remove(track)
+                raise ValueError(
+                    "net_mismatch: requested {} got {}".format(op["net"], track.GetNetname())
+                )
             uuids.append(track.m_Uuid.AsString())
         return {"added_segments": len(uuids), "uuids": uuids, "net": net.GetNetname()}
     if kind == "add_via":
-        net = find_net(op["net"])
+        net = find_net_strict(op["net"])
         via = pcbnew.PCB_VIA(board)
         via.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
         via.SetWidth(mm(op.get("diameter", 0.6)))
@@ -810,6 +844,11 @@ def apply(op):
         via.SetNetCode(net.GetNetCode())
         board.Add(via)
         _KEEP_ALIVE.append(via)
+        if not net_matches(via.GetNetname(), op["net"]):
+            board.Remove(via)
+            raise ValueError(
+                "net_mismatch: requested {} got {}".format(op["net"], via.GetNetname())
+            )
         return {"via_added": True, "uuid": via.m_Uuid.AsString(), "net": net.GetNetname()}
     if kind == "delete_tracks":
         targets = {t.m_Uuid.AsString(): t for t in board.GetTracks()}
@@ -834,17 +873,74 @@ def apply(op):
         if target is None:
             raise ValueError("track_not_found: {}".format(op["uuid"]))
         start, end = target.GetStart(), target.GetEnd()
+        sx, sy = pcbnew.ToMM(start.x), pcbnew.ToMM(start.y)
+        ex, ey = pcbnew.ToMM(end.x), pcbnew.ToMM(end.y)
         frm = op["from_mm"]
-        ds = (pcbnew.ToMM(start.x) - frm[0]) ** 2 + (pcbnew.ToMM(start.y) - frm[1]) ** 2
-        de = (pcbnew.ToMM(end.x) - frm[0]) ** 2 + (pcbnew.ToMM(end.y) - frm[1]) ** 2
+        ds = (sx - frm[0]) ** 2 + (sy - frm[1]) ** 2
+        de = (ex - frm[0]) ** 2 + (ey - frm[1]) ** 2
+        if min(ds, de) > 0.25 ** 2:
+            raise ValueError(
+                "from_not_on_track: {} is not within 0.25mm of an endpoint".format(frm)
+            )
         to = op["to_mm"]
-        if ds <= de:
-            target.SetStart(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
-            which = "start"
+        keep = op.get("keep_mm")
+        if keep is not None:
+            ks = (sx - keep[0]) ** 2 + (sy - keep[1]) ** 2
+            ke = (ex - keep[0]) ** 2 + (ey - keep[1]) ** 2
+            if ks <= ke:
+                target.SetEnd(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
+                moved, kept = "end", "start"
+            else:
+                target.SetStart(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
+                moved, kept = "start", "end"
         else:
-            target.SetEnd(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
-            which = "end"
-        return {"trimmed": True, "uuid": op["uuid"], "endpoint": which}
+            if ds <= de:
+                target.SetStart(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
+                moved, kept = "start", "end"
+            else:
+                target.SetEnd(pcbnew.VECTOR2I(mm(to[0]), mm(to[1])))
+                moved, kept = "end", "start"
+        ns, ne = target.GetStart(), target.GetEnd()
+        nx1, ny1 = pcbnew.ToMM(ns.x), pcbnew.ToMM(ns.y)
+        nx2, ny2 = pcbnew.ToMM(ne.x), pcbnew.ToMM(ne.y)
+        length = ((nx2 - nx1) ** 2 + (ny2 - ny1) ** 2) ** 0.5
+        if length < 0.01:
+            raise ValueError("trim_would_collapse: resulting track length {:.4f}mm".format(length))
+        return {
+            "trimmed": True,
+            "uuid": op["uuid"],
+            "moved_end": moved,
+            "kept_end": kept,
+            "start_mm": [round(nx1, 4), round(ny1, 4)],
+            "end_mm": [round(nx2, 4), round(ny2, 4)],
+            "length_mm": round(length, 4),
+        }
+    if kind == "set_track":
+        target = None
+        for track in board.GetTracks():
+            if track.Type() == pcbnew.PCB_VIA_T:
+                continue
+            if track.m_Uuid.AsString() == op["uuid"]:
+                target = track
+                break
+        if target is None:
+            raise ValueError("track_not_found: {}".format(op["uuid"]))
+        start = op["start_mm"]
+        end = op["end_mm"]
+        target.SetStart(pcbnew.VECTOR2I(mm(start[0]), mm(start[1])))
+        target.SetEnd(pcbnew.VECTOR2I(mm(end[0]), mm(end[1])))
+        length = (
+            (float(end[0]) - float(start[0])) ** 2
+            + (float(end[1]) - float(start[1])) ** 2
+        ) ** 0.5
+        if length < 0.01:
+            raise ValueError("set_track_would_collapse: resulting track length {:.4f}mm".format(length))
+        return {
+            "uuid": op["uuid"],
+            "start_mm": [float(start[0]), float(start[1])],
+            "end_mm": [float(end[0]), float(end[1])],
+            "length_mm": round(length, 4),
+        }
     if kind == "set_pad_net":
         fp = find_fp(op["ref"])
         pad = find_pad(fp, op["pad"])
@@ -963,7 +1059,10 @@ def apply(op):
             changed.append(uid)
         return {"changed": len(changed), "uuids": changed, "width_mm": op["width"]}
     if kind == "set_zone_connection":
-        mode = _CONNECTION[str(op.get("mode", "inherited"))]
+        mode_name = str(op.get("mode", "inherited"))
+        if mode_name not in _CONNECTION:
+            raise ValueError("mode must be one of {}".format(sorted(_CONNECTION)))
+        mode = _CONNECTION[mode_name]
         if op.get("target") == "pad":
             fp = find_fp(op["ref"])
             pad = find_pad(fp, op["pad"])
@@ -973,19 +1072,25 @@ def apply(op):
         zone.SetPadConnection(mode)
         return {"target": "zone", "zone_index": op.get("zone_index"), "mode": op.get("mode")}
     if kind == "add_zone":
+        pad_connection = str(op.get("pad_connection", "thermal"))
+        if pad_connection not in _CONNECTION:
+            raise ValueError("pad_connection must be one of {}".format(sorted(_CONNECTION)))
+        island_removal = str(op.get("island_removal", "always"))
+        if island_removal not in _ISLAND:
+            raise ValueError("island_removal must be one of {}".format(sorted(_ISLAND)))
         zone = pcbnew.ZONE(board)
         zone.SetLayerSet(layer_set(op["layers"]))
         zone.SetNet(find_net(op["net"]))
         zone.SetAssignedPriority(int(op.get("priority", 0)))
         zone.SetLocalClearance(mm(op.get("clearance", 0.2)))
         zone.SetMinThickness(mm(op.get("min_thickness", 0.25)))
-        zone.SetPadConnection(_CONNECTION[str(op.get("pad_connection", "thermal"))])
+        zone.SetPadConnection(_CONNECTION[pad_connection])
         zone.SetFillMode(
             pcbnew.ZONE_FILL_MODE_HATCH_PATTERN
             if op.get("fill_mode") == "hatch"
             else pcbnew.ZONE_FILL_MODE_POLYGONS
         )
-        zone.SetIslandRemovalMode(_ISLAND[str(op.get("island_removal", "always"))])
+        zone.SetIslandRemovalMode(_ISLAND[island_removal])
         zone.SetMinIslandArea(int(mm(op.get("min_island_area_mm2", 1.0)) * MM))
         outline = poly_from_points(op["points"])
         zone.SetOutline(outline)
@@ -1081,11 +1186,20 @@ def apply(op):
             fp.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
         if op.get("rotation") is not None:
             fp.SetOrientationDegrees(float(op["rotation"]))
+        if op.get("layer") is not None:
+            lid = layer_id(op["layer"])
+            if fp.GetLayer() != lid:
+                pos = fp.GetPosition()
+                if fp.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu) and lid in (pcbnew.F_Cu, pcbnew.B_Cu):
+                    fp.Flip(pos, False)
+                else:
+                    fp.SetLayer(lid)
         pos = fp.GetPosition()
         return {
             "ref": fp.GetReference(),
             "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
             "orientation_deg": round(fp.GetOrientationDegrees(), 4),
+            "layer": layer_name(fp.GetLayer()),
         }
     if kind == "set_via_size":
         uuids = set(op.get("uuids") or [])
@@ -1164,6 +1278,40 @@ def apply(op):
             "position_mm": [float(op["x"]), float(op["y"])],
             "size_mm": size,
         }
+    if kind == "move_board_text":
+        target = None
+        for item in board.GetDrawings():
+            if isinstance(item, pcbnew.PCB_TEXT) and item.m_Uuid.AsString() == op["uuid"]:
+                target = item
+                break
+        if target is None:
+            raise ValueError("board_text_not_found: {}".format(op["uuid"]))
+        if op.get("x") is not None or op.get("y") is not None:
+            pos = target.GetPosition()
+            x = float(op["x"]) if op.get("x") is not None else pcbnew.ToMM(pos.x)
+            y = float(op["y"]) if op.get("y") is not None else pcbnew.ToMM(pos.y)
+            target.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+        if op.get("rotation") is not None:
+            target.SetTextAngleDegrees(float(op["rotation"]))
+        pos = target.GetPosition()
+        return {
+            "uuid": op["uuid"],
+            "text": target.GetText(),
+            "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
+            "rotation_deg": round(target.GetTextAngleDegrees(), 4),
+        }
+    if kind == "delete_board_text":
+        target = None
+        for item in board.GetDrawings():
+            if isinstance(item, pcbnew.PCB_TEXT) and item.m_Uuid.AsString() == op["uuid"]:
+                target = item
+                break
+        if target is None:
+            raise ValueError("board_text_not_found: {}".format(op["uuid"]))
+        text_value = target.GetText()
+        board.Remove(target)
+        _KEEP_ALIVE.append(target)
+        return {"deleted": op["uuid"], "text": text_value}
     if kind == "widen_net":
         net_name = op["net"]
         width = mm(op["width"])
@@ -1205,6 +1353,178 @@ def apply(op):
             "pads": changed,
             "net": net_name,
             "mode": op.get("mode", "full"),
+        }
+    if kind == "move_footprints":
+        moved = []
+        for entry in op["moves"]:
+            fp = find_fp(entry["ref"])
+            if entry.get("x") is not None or entry.get("y") is not None:
+                pos = fp.GetPosition()
+                x = float(entry["x"]) if entry.get("x") is not None else pcbnew.ToMM(pos.x)
+                y = float(entry["y"]) if entry.get("y") is not None else pcbnew.ToMM(pos.y)
+                fp.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+            if entry.get("rotation") is not None:
+                fp.SetOrientationDegrees(float(entry["rotation"]))
+            if entry.get("layer") is not None:
+                lid = layer_id(entry["layer"])
+                if fp.GetLayer() != lid:
+                    pos = fp.GetPosition()
+                    if fp.GetLayer() in (pcbnew.F_Cu, pcbnew.B_Cu) and lid in (pcbnew.F_Cu, pcbnew.B_Cu):
+                        fp.Flip(pos, False)
+                    else:
+                        fp.SetLayer(lid)
+            pos = fp.GetPosition()
+            moved.append({
+                "ref": fp.GetReference(),
+                "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
+            })
+        return {"moved": len(moved), "footprints": moved}
+    if kind == "resize_via_uuid":
+        # resize a single via by uuid with explicit diameter/drill
+        target = None
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA) and item.m_Uuid.AsString() == op["uuid"]:
+                target = item
+                break
+        if target is None:
+            raise ValueError("via_not_found: {}".format(op["uuid"]))
+        if op.get("diameter") is not None:
+            target.SetWidth(mm(op["diameter"]))
+        if op.get("drill") is not None:
+            target.SetDrill(mm(op["drill"]))
+        return {
+            "uuid": op["uuid"],
+            "diameter_mm": op.get("diameter"),
+            "drill_mm": op.get("drill"),
+        }
+    if kind == "delete_zone_uuid":
+        target = None
+        for zone in board.Zones():
+            if zone.m_Uuid.AsString() == op["uuid"]:
+                target = zone
+                break
+        if target is None:
+            raise ValueError("zone_not_found: {}".format(op["uuid"]))
+        board.Remove(target)
+        _KEEP_ALIVE.append(target)
+        return {"zone_deleted": True, "uuid": op["uuid"]}
+    if kind == "edit_zone_polygon":
+        target = None
+        for zone in board.Zones():
+            if zone.m_Uuid.AsString() == op["uuid"]:
+                target = zone
+                break
+        if target is None:
+            raise ValueError("zone_not_found: {}".format(op["uuid"]))
+        outline = poly_from_points(op["points"])
+        target.SetOutline(outline)
+        _KEEP_ALIVE.append(outline)
+        return {"zone_edited": True, "uuid": op["uuid"], "points": len(op["points"])}
+    if kind == "snap_footprints_to_grid":
+        grid = float(op.get("grid_mm", 1.27))
+        refs = {str(r) for r in (op.get("refs") or [])}
+        pattern = op.get("pattern")
+        snapped = []
+        for fp in board.GetFootprints():
+            ref = fp.GetReference()
+            if refs and ref not in refs:
+                continue
+            if pattern and not re.match(pattern, ref):
+                continue
+            pos = fp.GetPosition()
+            x_mm = pcbnew.ToMM(pos.x)
+            y_mm = pcbnew.ToMM(pos.y)
+            nx = round(x_mm / grid) * grid
+            ny = round(y_mm / grid) * grid
+            if abs(nx - x_mm) > 0.001 or abs(ny - y_mm) > 0.001:
+                fp.SetPosition(pcbnew.VECTOR2I(mm(nx), mm(ny)))
+                snapped.append({"ref": ref, "from": [round(x_mm, 3), round(y_mm, 3)],
+                                "to": [round(nx, 3), round(ny, 3)]})
+        return {"snapped": len(snapped), "footprints": snapped, "grid_mm": grid}
+    if kind == "predict_width_impact":
+        # clearance prediction for a net width change (analysis only)
+        net_name = op["net"]
+        new_width = float(op["width"])
+        half_new = new_width / 2.0
+        clearance = float(op.get("clearance_mm", 0.12))
+        target_segs = []
+        other_segs = []
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                continue
+            if not net_matches(item.GetNetname(), net_name):
+                continue
+            s, e = item.GetStart(), item.GetEnd()
+            seg = {
+                "a": (pcbnew.ToMM(s.x), pcbnew.ToMM(s.y)),
+                "b": (pcbnew.ToMM(e.x), pcbnew.ToMM(e.y)),
+                "w": pcbnew.ToMM(item.GetWidth()),
+                "layer": item.GetLayerName(),
+            }
+            target_segs.append(seg)
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                continue
+            if net_matches(item.GetNetname(), net_name):
+                continue
+            s, e = item.GetStart(), item.GetEnd()
+            seg = {
+                "a": (pcbnew.ToMM(s.x), pcbnew.ToMM(s.y)),
+                "b": (pcbnew.ToMM(e.x), pcbnew.ToMM(e.y)),
+                "w": pcbnew.ToMM(item.GetWidth()),
+                "layer": item.GetLayerName(),
+                "net": item.GetNetname(),
+            }
+            other_segs.append(seg)
+
+        def pt_seg_dist(px, py, ax, ay, bx, by):
+            dx, dy = bx - ax, by - ay
+            if dx == dy == 0:
+                return math.hypot(px - ax, py - ay)
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+            return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+        violations = 0
+        checked = 0
+        examples = []
+        for seg in target_segs:
+            half_old = seg["w"] / 2.0
+            added = half_new - half_old
+            if added <= 0:
+                continue
+            checked += 1
+            for other in other_segs:
+                if other["layer"] != seg["layer"]:
+                    continue
+                d = min(
+                    pt_seg_dist(seg["a"][0], seg["a"][1], other["a"][0], other["a"][1], other["b"][0], other["b"][1]),
+                    pt_seg_dist(seg["b"][0], seg["b"][1], other["a"][0], other["a"][1], other["b"][0], other["b"][1]),
+                    pt_seg_dist(other["a"][0], other["a"][1], seg["a"][0], seg["a"][1], seg["b"][0], seg["b"][1]),
+                    pt_seg_dist(other["b"][0], other["b"][1], seg["a"][0], seg["a"][1], seg["b"][0], seg["b"][1]),
+                )
+                if d - other["w"] / 2.0 < added + clearance:
+                    violations += 1
+                    if len(examples) < 5:
+                        examples.append({
+                            "segment_mm": [[round(seg["a"][0], 2), round(seg["a"][1], 2)],
+                                           [round(seg["b"][0], 2), round(seg["b"][1], 2)]],
+                            "against_net": other["net"],
+                            "layer": other["layer"],
+                        })
+                    break
+        return {
+            "net": net_name,
+            "new_width_mm": new_width,
+            "segments_checked": checked,
+            "predicted_violations": violations,
+            "examples": examples,
+            "recommendation": (
+                "reroute with the new width (clear_routing + autoroute)"
+                if violations > 20 else
+                "in-place widening is feasible"
+                if violations == 0 else
+                "minor rerouting needed"
+            ),
         }
     raise ValueError("unknown_operation: {}".format(kind))
 
@@ -1774,6 +2094,10 @@ def _run_on_pcb(script: str, pcb: Path, params: dict, timeout: float, write_back
             staging.unlink()
         except OSError:
             pass
+        try:
+            staging.with_suffix(".kicad_pro").unlink()
+        except OSError:
+            pass
 
 
 def _backup(pcb: Path) -> str | None:
@@ -1828,10 +2152,16 @@ def pcb_batch(
                 timeout=timeout,
             )
             if not result.get("ok"):
+                payload = result.get("result") or {}
+                failed = [
+                    op for op in payload.get("operations", []) if not op.get("ok")
+                ]
                 return {
                     "ok": False,
                     "dry_run": bool(dry_run),
-                    "result": result.get("result") or result,
+                    "error": payload.get("error") or result.get("error"),
+                    "failed_operations": failed,
+                    "result": payload or result,
                     "revision": paths.file_revision(pcb),
                 }
             parsed = result.get("result") or {}
@@ -1858,6 +2188,10 @@ def pcb_batch(
         finally:
             try:
                 staging.unlink()
+            except OSError:
+                pass
+            try:
+                staging.with_suffix(".kicad_pro").unlink()
             except OSError:
                 pass
 
@@ -2011,6 +2345,7 @@ def move_footprint(
     x_mm: float | None = None,
     y_mm: float | None = None,
     rotation: float | None = None,
+    layer: str | None = None,
     backup: bool = True,
     dry_run: bool = False,
     expected_revision: str | None = None,
@@ -2022,12 +2357,73 @@ def move_footprint(
         operation["y"] = float(y_mm)
     if rotation is not None:
         operation["rotation"] = float(rotation)
+    if layer is not None:
+        operation["layer"] = str(layer)
     return pcb_batch(
         pcb_path,
         [operation],
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,
+    )
+
+
+def move_footprints(
+    pcb_path: str | Path,
+    moves: list[dict],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+    refill: bool = False,
+) -> dict:
+    """Move/rotate/flip several footprints in one transaction.
+
+    Each entry in ``moves`` is ``{ref, x_mm?, y_mm?, rotation?, layer?}``.
+    One revision guard, one save — much faster than repeated
+    ``move_footprint`` calls for bulk placement work.
+    """
+    if not isinstance(moves, list) or not moves:
+        raise ValueError("moves must be a non-empty list")
+    operations = []
+    for entry in moves:
+        op = {"kind": "move_footprint", "ref": str(entry["ref"])}
+        if entry.get("x_mm") is not None:
+            op["x"] = float(entry["x_mm"])
+        if entry.get("y_mm") is not None:
+            op["y"] = float(entry["y_mm"])
+        if entry.get("rotation") is not None:
+            op["rotation"] = float(entry["rotation"])
+        if entry.get("layer") is not None:
+            op["layer"] = str(entry["layer"])
+        operations.append(op)
+    return pcb_batch(
+        pcb_path,
+        operations,
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+        refill=refill,
+    )
+
+
+def predict_width_impact(
+    pcb_path: str | Path,
+    net: str,
+    width: float,
+    clearance_mm: float = 0.12,
+) -> dict:
+    """Predict clearance violations before changing a net's track width.
+
+    Returns the number of segments that would violate clearance at the new
+    width, so the caller knows whether in-place widening works or a reroute
+    is needed.
+    """
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "predict_width_impact", "net": net, "width": float(width),
+          "clearance_mm": float(clearance_mm)}],
+        dry_run=True,
+        backup=False,
     )
 
 
@@ -2156,6 +2552,50 @@ def add_board_text(
                 "mirror": bool(mirror),
             }
         ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def move_board_text(
+    pcb_path: str | Path,
+    uuid: str,
+    x_mm: float | None = None,
+    y_mm: float | None = None,
+    rotation: float | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Move/rotate an existing board-level text by UUID (silkscreen/fab/copper)."""
+    operation = {"kind": "move_board_text", "uuid": str(uuid)}
+    if x_mm is not None:
+        operation["x"] = float(x_mm)
+    if y_mm is not None:
+        operation["y"] = float(y_mm)
+    if rotation is not None:
+        operation["rotation"] = float(rotation)
+    return pcb_batch(
+        pcb_path,
+        [operation],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def delete_board_text(
+    pcb_path: str | Path,
+    uuid: str,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Delete an existing board-level text by UUID."""
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "delete_board_text", "uuid": str(uuid)}],
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,
@@ -2355,6 +2795,10 @@ def import_ses(
                 staging.unlink()
             except OSError:
                 pass
+            try:
+                staging.with_suffix(".kicad_pro").unlink()
+            except OSError:
+                pass
 
 
 def set_zone_connection(
@@ -2367,6 +2811,10 @@ def set_zone_connection(
     dry_run: bool = False,
     expected_revision: str | None = None,
 ) -> dict:
+    if mode not in _CONNECTION_MODES:
+        raise ValueError(
+            "mode must be one of {}".format(sorted(_CONNECTION_MODES))
+        )
     if ref is not None and pad is not None:
         operation = {
             "kind": "set_zone_connection",
@@ -2539,8 +2987,20 @@ def _board_query(pcb_path: str | Path, params: dict) -> dict:
 
 
 def board_footprint_info(pcb_path: str | Path, ref: str) -> dict:
-    """Read one board footprint: pads, nets, attributes, fields and bbox."""
-    return _board_query(pcb_path, {"kind": "footprint", "ref": ref})
+    """Read one board footprint: pads, nets, attributes, fields, models and bbox.
+
+    ``models`` entries carry the raw ``filename`` plus an ``expanded`` path with
+    ``${KIPRJMOD}`` and ``${KICAD*_3DMODEL_DIR}`` resolved, and ``exists``.
+    """
+    data = _board_query(pcb_path, {"kind": "footprint", "ref": ref})
+    project_dir = paths.normalize_path(pcb_path).parent
+    from . import mechanical
+
+    for model in data.get("models", []):
+        expanded = mechanical._expand_model(model.get("filename") or "", project_dir)
+        model["expanded"] = expanded
+        model["exists"] = bool(expanded and Path(expanded).is_file())
+    return data
 
 
 def pad_info(pcb_path: str | Path, ref: str) -> dict:
@@ -2646,21 +3106,74 @@ def delete_tracks(pcb_path: str | Path, uuids: list[str], backup: bool = True) -
     return result
 
 
-def trim_track(pcb_path: str | Path, uuid: str, from_mm: list[float], to_mm: list[float],
-               backup: bool = True) -> dict:
-    """Move the track endpoint nearest to from_mm to to_mm (mm), keeping the other end. Saves in place (timestamped .bak first by default)."""
-    pcb = _require_pcb(pcb_path)
+def trim_track(
+    pcb_path: str | Path,
+    uuid: str,
+    from_mm: list[float],
+    to_mm: list[float],
+    keep_mm: list[float] | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Move one endpoint of a track to ``to_mm``.
+
+    By default the endpoint nearest ``from_mm`` is moved and the other end is
+    kept.  Pass ``keep_mm`` to name the endpoint that must stay fixed; the
+    other endpoint is moved to ``to_mm``.  This avoids accidentally keeping the
+    wrong end when both ends are close to the requested coordinates.
+    """
     if not (isinstance(from_mm, (list, tuple)) and len(from_mm) == 2):
         raise ValueError("from_mm must be [x, y] in mm")
     if not (isinstance(to_mm, (list, tuple)) and len(to_mm) == 2):
         raise ValueError("to_mm must be [x, y] in mm")
-    bak = _backup(pcb) if backup else None
-    result = _run_on_pcb(_TRIM_TRACK_SCRIPT, pcb, {
-        "uuid": uuid, "from_mm": [float(from_mm[0]), float(from_mm[1])],
+    operation = {
+        "kind": "trim_track",
+        "uuid": str(uuid),
+        "from_mm": [float(from_mm[0]), float(from_mm[1])],
         "to_mm": [float(to_mm[0]), float(to_mm[1])],
-    }, timeout=_DEFAULT_TIMEOUT, write_back=True)
-    result["backup"] = bak
-    return result
+    }
+    if keep_mm is not None:
+        if not (isinstance(keep_mm, (list, tuple)) and len(keep_mm) == 2):
+            raise ValueError("keep_mm must be [x, y] in mm")
+        operation["keep_mm"] = [float(keep_mm[0]), float(keep_mm[1])]
+    return pcb_batch(
+        pcb_path,
+        [operation],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def set_track(
+    pcb_path: str | Path,
+    uuid: str,
+    start_mm: list[float],
+    end_mm: list[float],
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Set both endpoints of a track explicitly (safer than trim_track)."""
+    if not (isinstance(start_mm, (list, tuple)) and len(start_mm) == 2):
+        raise ValueError("start_mm must be [x, y] in mm")
+    if not (isinstance(end_mm, (list, tuple)) and len(end_mm) == 2):
+        raise ValueError("end_mm must be [x, y] in mm")
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "set_track",
+                "uuid": str(uuid),
+                "start_mm": [float(start_mm[0]), float(start_mm[1])],
+                "end_mm": [float(end_mm[0]), float(end_mm[1])],
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
 
 
 def prune_dangling(pcb_path: str | Path, backup: bool = True, protect_pads: bool = True,
@@ -2694,12 +3207,14 @@ def prune_dangling(pcb_path: str | Path, backup: bool = True, protect_pads: bool
 
 
 def edit_begin(pcb_path: str | Path) -> dict:
-    """Copy a PCB to a fast local staging file for editing (useful for slow/network paths). Edit the staging copy, then commit it with edit_commit."""
+    """Copy a PCB to a fast local staging file for editing (useful for slow/network paths). Edit the staging copy, then commit it with edit_commit.
+
+    The sibling ``.kicad_pro`` is copied alongside the staged PCB so DRC and
+    zone refill use the project netclasses/design rules instead of built-in
+    defaults.  This is the same staging helper used by ``pcb_batch``.
+    """
     pcb = _require_pcb(pcb_path)
-    stage_dir = Path(tempfile.gettempdir()) / "kicad-mcp-edit"
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    staging = stage_dir / f"{pcb.stem}.{uuid.uuid4().hex[:8]}{pcb.suffix}"
-    shutil.copy2(pcb, staging)
+    staging = paths.stage_local(pcb)
     sidecar = staging.with_suffix(staging.suffix + ".src.json")
     sidecar.write_text(json.dumps({"source": str(pcb)}), encoding="utf-8")
     return {"source": str(pcb), "staging": str(staging)}
@@ -2732,6 +3247,10 @@ def edit_commit(
     )
     try:
         sidecar.unlink()
+    except OSError:
+        pass
+    try:
+        staging.with_suffix(".kicad_pro").unlink()
     except OSError:
         pass
     return {

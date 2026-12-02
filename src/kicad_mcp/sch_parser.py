@@ -175,3 +175,43 @@ def read_netlist(path: str | Path) -> dict:
         nets.append({"name": name, "nodes": nodes})
 
     return {"file": str(net_path), "components": components, "nets": nets}
+
+
+def diff_netlists(old_path: str | Path, new_path: str | Path) -> dict:
+    """Compare two KiCad netlists and report net/node changes."""
+    old = read_netlist(old_path)
+    new = read_netlist(new_path)
+
+    def node_set(net: dict) -> set[tuple[str, str]]:
+        return {(str(node.get("ref")), str(node.get("pin"))) for node in net.get("nodes", [])}
+
+    old_nets = {str(net.get("name")): node_set(net) for net in old["nets"]}
+    new_nets = {str(net.get("name")): node_set(net) for net in new["nets"]}
+
+    added_nets = sorted(set(new_nets) - set(old_nets))
+    removed_nets = sorted(set(old_nets) - set(new_nets))
+    changed_nets = []
+    for name in sorted(set(old_nets) & set(new_nets)):
+        added_nodes = sorted(new_nets[name] - old_nets[name])
+        removed_nodes = sorted(old_nets[name] - new_nets[name])
+        if added_nodes or removed_nodes:
+            changed_nets.append(
+                {
+                    "net": name,
+                    "added_nodes": [{"ref": r, "pin": p} for r, p in added_nodes],
+                    "removed_nodes": [{"ref": r, "pin": p} for r, p in removed_nodes],
+                }
+            )
+
+    return {
+        "old": str(Path(old_path).expanduser().resolve()),
+        "new": str(Path(new_path).expanduser().resolve()),
+        "added_nets": added_nets,
+        "removed_nets": removed_nets,
+        "changed_nets": changed_nets,
+        "summary": {
+            "added_net_count": len(added_nets),
+            "removed_net_count": len(removed_nets),
+            "changed_net_count": len(changed_nets),
+        },
+    }

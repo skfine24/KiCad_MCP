@@ -10,16 +10,68 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.7** — the PCB engineering skill suite (six OpenCode
-skills plus installer/validator), board-query/bulk-edit tools, LCSC
-catalog/package/stock filters, schematic pin positions and batch editing, CPL
-THT detection from pads, and a Freerouting 2.6.0 version check with
-manual-install guidance (121 tools). v0.9.2 fixes bottom-side footprint
-placement, inner-layer track editing, project-library resolution, manufacturing
-layer selection and staged refills. v0.9.3 adds physical body-overlap detection
-from 3D models, v0.9.4 adds a silkscreen overlap / duplicate / close-pair check,
-and v0.9.5 adds a JLCPCB-ready CPL export plus a placement / rotation /
-polarity verifier.
+Current release: **v0.9.8** — routing diagnostics suite (validate_routing,
+find_near_miss, explain_unconnected, check_keepout_violations,
+predict_width_impact, suggest_stitching_vias, copper_sliver_locations),
+bulk placement (move_footprints, snap_to_grid), backup management
+(list_backups, restore_backup), extended sch_batch ops, skill auto-loading,
+LCSC-first sourcing, and edit-safety hardening (139 tools).
+
+## What's new in v0.9.8
+
+- **Failure-feedback loop** (addresses repeated failed wiring attempts):
+  `validate_routing` runs a netlist-vs-schematic connectivity self-check;
+  `find_near_miss` reports wire/label endpoints that almost connect with
+  exact gaps; the server instructions now document the wiring rules
+  (T-junctions don't auto-connect, same-net crossings don't connect,
+  label anchors must coincide with wire endpoints).
+- **`explain_unconnected(ref, pad)`**: why a PCB pad is unconnected —
+  nearest same-net copper, obstacles within 2 mm, suggested route start.
+- **`check_keepout_violations`** + automatic post-autoroute keepout check:
+  detects tracks/vias inside rule-area zones with fix suggestions
+  (shrink zone / delete tracks / remove keepout).
+- **`predict_width_impact(net, width)`**: simulates clearance violations
+  before a track-width change, so callers know when a reroute is needed.
+- **Bulk placement**: `move_footprints` (single transaction, one revision
+  guard) and `snap_to_grid` (grid-snap footprints, for ERC off-grid cleanup).
+- **Backup management**: `list_backups` (ranked with sha256, balance check,
+  operation context) and `restore_backup` (corruption-checked restore).
+- **File corruption detection**: `load_file_checked` verifies parenthesis
+  balance before parsing and points at backups when the file is broken.
+- **sch_batch extensions**: `add_property` (LCSC/MPN fields),
+  `delete_no_connect`, `move_label`, `delete_label`, `set_title_block`.
+- **Server-side skill auto-loading**: the MCP server declares `instructions`
+  that tell every connecting agent to load the PCB engineering skills
+  (`general-pcb-design` first, then the stage-specific review skills and
+  `drone-pcb-design`) automatically — no per-session manual loading.
+- **LCSC-first sourcing rule** in the server instructions: prefer LCSC-orderable
+  parts and footprints matching the LCSC catalog package; verify stock/price with
+  `search_lcsc` / `get_lcsc_part` / `check_orderable_pcb_bom`; fall back to
+  DigiKey/IC Mart only when LCSC has no suitable in-stock part.
+- **Edit-safety hardening**: `pcb_batch` `add_tracks`/`add_via` refuse unknown
+  nets and verify the resolved net name after adding (no more GND tracks
+  silently becoming VBAT/SW); `trim_track` accepts `keep_mm` to name the endpoint
+  that must stay fixed, rejects `from_mm` that is not within 0.25 mm of an
+  endpoint and refuses to collapse a track; new `set_track` sets both endpoints.
+- **Footprint flips**: `move_footprint` accepts `layer` (F.Cu/B.Cu) and flips
+  pads/graphics, matching `move_footprints`.
+- **Board text editing**: `move_board_text` and `delete_board_text` by UUID.
+- **Project-aware staging**: `edit_begin` and `pcb_batch` copy the sibling
+  `.kicad_pro` and `fp-lib-table`/`sym-lib-table` so DRC and zone refill use the
+  project netclasses/design rules (no more built-in-default violations).
+- **Zone connection validation**: invalid `set_zone_connection` modes fail with
+  the allowed list (`full`/`thermal`/`none`/`tht_thermal`/`inherited`) instead
+  of silently doing nothing; `pcb_batch` failures surface a top-level `error`
+  and `failed_operations`.
+- **Gerber/drill exports**: `profile="standard"` includes every inner copper
+  layer (`In1.Cu` …); exports return `stale_files` and a SHA-256 `manifest`;
+  `export_drill` validates `map_format` (pdf/gerberx2/ps/dxf/svg).
+- **Schematic**: `move_wire_endpoint`/`set_wire` edit wire endpoints;
+  `trace_schematic_pin` reports a pin's net and all connected pins;
+  `netlist_diff` compares two netlists.
+- **3D models**: `get_board_footprint_info` returns each model's raw filename,
+  expanded path (`${KIPRJMOD}`/`${KICAD*_3DMODEL_DIR}`) and existence.
+- Tool count: 139 (7 new).
 
 ## What's new in v0.9.7
 
@@ -409,24 +461,24 @@ DigiKey credentials are read from
 Override the path with `PARTS_MCP_DIGIKEY_CREDENTIALS`. The file must not be
 committed.
 
-## Tools (121)
+## Tools (139)
 
 | Category | Tools |
 |---|---|
 | Project | `create_project`, `list_projects` |
 | Schematic analysis | `read_schematic`, `list_components`, `sch_revision` |
-| Connectivity | `export_netlist`, `list_nets`, `trace_net` (fresh export by default; `refresh`, `expected_revision`, mtime/hash metadata) |
+| Connectivity | `export_netlist`, `list_nets`, `trace_net`, `trace_schematic_pin` (pin's net + all connected pins), `netlist_diff` (fresh export by default; `refresh`, `expected_revision`, mtime/hash metadata) |
 | Validation | `run_erc`, `run_drc` (structured severity/type/net/items, `offset`/`limit`, filters, report SHA-256), `find_duplicate_tracks`, `find_isolated_islands` |
-| PCB inspection | `get_board_info` (KiCad 10 pad-level nets, thickness, stackup, netclasses, unconnected pads, optional schematic net merge), `get_board_footprint_info` (placed footprint: pads, nets, attributes, fields, bbox), `get_pad_info`, `list_tracks` (UUIDs, nets, layers, widths, endpoints, bbox filter), `get_footprint_bbox`, `pcb_revision`, `render_pcb` |
-| PCB editing | `add_tracks`, `add_via`, `delete_tracks`, `trim_track`, `prune_dangling`, `refill_zones`, `pcb_batch` (one transaction, dry-run, rollback, expected revision, local staging + atomic save), `set_pad_net`, `set_footprint_value`, `replace_footprint`, `replace_footprints` (bulk, one load/save), `place_footprint`, `delete_footprint`, `move_footprint`, `set_footprint_attributes`, `set_footprint_lib_id`, `set_track_width`, `set_via_size`, `clear_routing`, `add_board_text`, `widen_net`, `fix_starved_thermals`, `set_zone_connection`, `add_zone`, `add_keepout`, `set_zone_priority`, `remove_islands`, `delete_zone` |
-| Schematic editing | `sch_add_wire`, `sch_add_label`, `sch_add_no_connect`, `sch_set_value`, `sch_set_property`, `sch_add_symbol` (embeds/flattens lib_symbols, supports `extends`, returns pin sheet positions), `sch_get_symbol_pins`, `sch_batch` (symbol + wire + label + no-connect + properties in one save), `sch_delete_item` |
+| PCB inspection | `get_board_info` (KiCad 10 pad-level nets, thickness, stackup, netclasses, unconnected pads, optional schematic net merge), `get_board_footprint_info` (placed footprint: pads, nets, attributes, fields, bbox, 3D models with `${KIPRJMOD}` expansion), `get_pad_info`, `list_tracks` (UUIDs, nets, layers, widths, endpoints, bbox filter), `get_footprint_bbox`, `pcb_revision`, `render_pcb` |
+| PCB editing | `add_tracks`, `add_via`, `delete_tracks`, `trim_track` (`keep_mm` fixes the other endpoint), `set_track` (both endpoints), `prune_dangling`, `refill_zones`, `pcb_batch` (one transaction, dry-run, rollback, expected revision, local staging + atomic save, top-level `error`/`failed_operations`, strict net names), `set_pad_net`, `set_footprint_value`, `replace_footprint`, `replace_footprints` (bulk, one load/save), `place_footprint`, `delete_footprint`, `move_footprint` (with `layer` flip), `set_footprint_attributes`, `set_footprint_lib_id`, `set_track_width`, `set_via_size`, `clear_routing`, `add_board_text`, `move_board_text`, `delete_board_text`, `widen_net`, `fix_starved_thermals`, `set_zone_connection`, `add_zone`, `add_keepout`, `set_zone_priority`, `remove_islands`, `delete_zone` |
+| Schematic editing | `sch_add_wire`, `sch_add_label`, `sch_add_no_connect`, `sch_set_value`, `sch_set_property`, `sch_add_symbol` (embeds/flattens lib_symbols, supports `extends`, returns pin sheet positions), `sch_get_symbol_pins`, `move_wire_endpoint`, `set_wire`, `sch_batch` (symbol + wire + label + no-connect + properties in one save), `sch_delete_item` |
 | Library | `search_symbols`, `search_footprints`, `get_pinout`, `get_footprint_info`, `list_libraries` |
 | Mechanical | `mechanical_check`, `check_courtyard`, `check_component_overlaps` (3D-model/fab body boxes: overlaps, near-touches, courtyard-only), `check_silk_overlaps` (silk overlaps, coincident duplicates, close pairs, silk over pads), `check_3d_models`, `board_edge_clearance` |
-| Manufacturing | `export_gerbers` (optional standard profile), `export_drill`, `export_bom`, `export_pos`, `export_cpl` (JLCPCB CPL + rotation corrections + polarity audit), `verify_cpl` (CPL/BOM/PCB placement, rotation and polarity check), `autoroute` (Freerouting 2.6.0 DSN/SES), `export_step`, `export_pdf`, `export_dsn` (Specctra DSN), `import_ses` (routed session import), `manufacturing_profile` (standard layers + drill/POS/BOM/CPL/STEP/PDF + SHA-256 manifest), `verify_manufacturing_output` |
+| Manufacturing | `export_gerbers` (optional standard profile with all inner copper layers, `stale_files`, SHA-256 manifest), `export_drill` (validated `map_format`), `export_bom`, `export_pos`, `export_cpl` (JLCPCB CPL + rotation corrections + polarity audit), `verify_cpl` (CPL/BOM/PCB placement, rotation and polarity check), `autoroute` (Freerouting 2.6.0 DSN/SES), `export_step`, `export_pdf`, `export_dsn` (Specctra DSN), `import_ses` (routed session import), `manufacturing_profile` (standard layers + drill/POS/BOM/CPL/STEP/PDF + SHA-256 manifest), `verify_manufacturing_output` |
 | BOM / sourcing | `bom_enrich` (MPN/Manufacturer/Supplier/Stock/Alternate + database merge), `bom_validate_mpn`, `check_orderable_bom` (LCSC per-group orderability), `prepare_orderable_bom` (optionally writes LCSC fields back), `apply_lcsc_to_schematic`, `apply_lcsc_bom_to_schematic`, `apply_lcsc_bom_to_pcb`, `check_orderable_pcb_bom` |
 | Vendor part search | `search_parts` (`digikey` default, `icmart`, `lcsc`, `all`), `search_digikey`, `search_icmart`, `search_lcsc` (catalog/package/stock filters), `search_lcsc_bom`, `compare_parts`, `get_part`, `get_digikey_product`, `get_icmart_product`, `get_lcsc_part` (`product_code`/`lcsc_id`/`code`), `get_lcsc_alternatives` (package/stock filters) |
 | BOM purchasing | `bom_purchase_list` (per-item options, recommended option, availability, estimated KRW total), `check_digikey_bom` (strict MPN/stock check) |
-| Staged editing | `edit_begin`, `edit_commit` (atomic commit with backup/revision) |
+| Staged editing | `edit_begin` (stages PCB + `.kicad_pro` + lib tables), `edit_commit` (atomic commit with backup/revision; `expected_revision` checks the target) |
 | Live IPC | `ipc_open_board`, `ipc_board_info`, `ipc_get_schematic`, `ipc_list_nets`, `ipc_list_items`, `ipc_get_selection`, `ipc_items_at_point`, `ipc_add_track`, `ipc_add_via`, `ipc_batch` (one undo step via begin/push/drop commit), `ipc_delete_items`, `ipc_save`, `ipc_refill_zones`, `ipc_set_active_layer` |
 | Status | `get_kicad_version`, `check_autorouter` (Freerouting 2.6.0+/Java 25+ readiness + manual install steps), `doctor` (tool registry count, critical-tool check, Freerouting version), `self_test` |
 
@@ -477,9 +529,9 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 63 unit tests (core + vendor parsers + autoroute + CPL + skills + UTF-8 guard)
+uv run --with pytest pytest -q            # 85 unit tests (core + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard)
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
-python tests/stdio_test.py                # MCP stdio handshake, tools/list (121), sample calls
+python tests/stdio_test.py                # MCP stdio handshake, tools/list (139), sample calls
 python tests/smoke_live_parts.py          # live read-only DigiKey/IC Mart smoke test
 ```
 
@@ -488,6 +540,36 @@ the KiCad `pic_programmer` demo project into a temp directory; override
 `KICAD_DEMO_DIR` and `KICAD_MCP_TEST_DIR` if KiCad is installed elsewhere.
 `smoke_live_parts.py` performs read-only searches and product lookups; DigiKey
 requires the credential file above.
+
+## Edit semantics
+
+- **`expected_revision`**: pass the SHA-256 returned by `pcb_revision` /
+  `sch_revision`. Every edit refuses to run when the file changed since it was
+  read. For `edit_commit` the check is against the **target** file, not the
+  staging copy.
+- **`trim_track`**: `from_mm` names the endpoint to move and `to_mm` the new
+  position; the other endpoint is kept. Pass `keep_mm` to state explicitly which
+  endpoint must stay fixed — safer when both ends are near the requested point.
+  The call fails when `from_mm` is not within 0.25 mm of an endpoint or when the
+  result would be shorter than 0.01 mm. `set_track` sets both endpoints
+  explicitly.
+- **Net names**: `add_tracks` / `add_via` require an existing net and verify the
+  resolved net name after insertion. Unknown nets fail with `net_not_found` and
+  the board is not modified.
+- **Zone connection modes**: `set_zone_connection` accepts `full`, `thermal`,
+  `none`, `tht_thermal`, `inherited`. Any other value is rejected (it is not
+  silently ignored).
+- **Gerber profiles**: `export_gerbers(profile="standard")` emits F.Cu, every
+  inner copper layer (`In1.Cu` …), B.Cu, silkscreen, mask, paste and Edge.Cuts.
+  The response includes `files`, `stale_files` (present in the output dir but not
+  regenerated) and a SHA-256 `manifest`. `export_drill(generate_map=True)`
+  accepts `map_format` of `pdf`, `gerberx2`, `ps`, `dxf` or `svg`.
+- **3D models**: `check_3d_models` verifies that referenced model files exist
+  (with `${KIPRJMOD}` and `${KICAD*_3DMODEL_DIR}` expanded);
+  `check_component_overlaps` uses those models plus fab outlines and pads for
+  physical body/courtyard overlap checks. They answer different questions:
+  model presence vs mechanical collision. `get_board_footprint_info` returns each
+  footprint's raw model filename, expanded path and `exists`.
 
 ## Known limits
 
@@ -507,6 +589,7 @@ requires the credential file above.
 
 | Version | Change |
 |---|---|
+| 0.9.8 | Routing diagnostics suite (validate_routing, find_near_miss, explain_unconnected, check_keepout_violations, predict_width_impact, suggest_stitching_vias, copper_sliver_locations), bulk placement, backup management, extended sch_batch ops, skill auto-loading, LCSC-first sourcing, and edit-safety hardening (strict net resolution, `trim_track` `keep_mm` + `set_track`, footprint `layer` flip, `move_board_text`/`delete_board_text`, project-aware staging, zone-mode validation + batch errors, dynamic Gerber inner layers + manifest/stale files, drill `map_format` validation, `move_wire_endpoint`/`set_wire`, `trace_schematic_pin`, `netlist_diff`, 3D model path resolution) |
 | 0.9.7 | PCB engineering skill suite (6 OpenCode skills), `scripts/install_skills.ps1`, `scripts/validate_skills.py`, `docs/SKILLS.md`; CPL THT detection fix (explicit `smd`, NPTH handling); 121 tools unchanged |
 | 0.9.6 | Board-query/bulk-edit tools, LCSC catalog/package/stock filters, schematic pin positions + `sch_batch`, CPL THT detection from pads, `check_autorouter` (Freerouting 2.6.0+/Java 25+ with manual install guide), `autoroute` refuses older JARs; DeviceMart removed |
 | 0.9.5 | CPL export `export_cpl` (bottom mirror + vendor rotation DB + per-footprint offsets + polarity audit); CPL verification `verify_cpl` (placement/rotation/layer/BOM/pin-1 check); manufacturing profile exports CPL |

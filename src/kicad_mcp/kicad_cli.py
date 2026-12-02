@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import io
 import json
 import os
@@ -11,11 +12,12 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from . import paths
+from . import paths, sexpr
 
 DEFAULT_KICAD_VERSIONS = ["10.0", "9.0", "8.0"]
 _DEFAULT_TIMEOUT = 120.0
 STANDARD_GERBER_LAYERS = "F.Cu,B.Cu,F.SilkS,B.SilkS,F.Mask,B.Mask,F.Paste,B.Paste,Edge.Cuts"
+DRILL_MAP_FORMATS = {"pdf", "gerberx2", "ps", "dxf", "svg"}
 
 
 def find_kicad_cli() -> Path:
@@ -460,6 +462,41 @@ def _diff_files(out_dir: Path, before: dict[str, float]) -> list[str]:
     return sorted(name for name, mtime in after.items() if before.get(name) != mtime)
 
 
+def _copper_layers(pcb_path: Path) -> list[str]:
+    """Return the copper layer names declared by the board file."""
+    try:
+        root = sexpr.load_file_checked(pcb_path)
+    except Exception:
+        return []
+    layers = []
+    for layer in sexpr.get_all(root, "layers"):
+        for entry in layer[1:]:
+            if isinstance(entry, list) and len(entry) > 1:
+                name = str(entry[1])
+            elif isinstance(entry, str):
+                name = entry
+            else:
+                continue
+            if name.endswith(".Cu"):
+                layers.append(name)
+    return layers
+
+
+def _file_manifest(out_dir: Path, files: list[str]) -> dict[str, dict]:
+    manifest = {}
+    for name in files:
+        path = out_dir / name
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        manifest[name] = {
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+    return manifest
+
+
 def export_gerbers(
     pcb_path: str | Path,
     output_dir: str | Path | None = None,
@@ -469,11 +506,21 @@ def export_gerbers(
     check_zones: bool = False,
 ) -> dict:
     pcb = _require_file(pcb_path, ".kicad_pcb")
+    if profile is not None and profile != "standard":
+        raise ValueError("profile must be None or 'standard'")
     out_dir = paths.normalize_path(output_dir) if output_dir else pcb.parent / "gerbers"
     out_dir.mkdir(parents=True, exist_ok=True)
     before = _snapshot_dir(out_dir)
     if layers is None and profile == "standard":
-        layers = STANDARD_GERBER_LAYERS
+        copper = _copper_layers(pcb)
+        ordered = []
+        for name in ["F.Cu"] + [l for l in copper if l.startswith("In")] + ["B.Cu"]:
+            if name not in ordered:
+                ordered.append(name)
+        layers = ",".join(
+            ordered
+            + ["F.SilkS", "B.SilkS", "F.Mask", "B.Mask", "F.Paste", "B.Paste", "Edge.Cuts"]
+        )
     args = ["pcb", "export", "gerbers", "-o", str(out_dir)]
     if layers:
         args.extend(["--layers", layers])
@@ -483,6 +530,7 @@ def export_gerbers(
         args.append("--check-zones")
     proc = run_cli([*args, str(pcb)])
     files = _diff_files(out_dir, before)
+    stale = sorted(name for name in before if name not in files)
     return {
         "command": "export_gerbers",
         "output_dir": str(out_dir),
@@ -490,6 +538,8 @@ def export_gerbers(
         "profile": profile,
         "files": files,
         "files_in_output_dir": sorted(_snapshot_dir(out_dir)),
+        "stale_files": stale,
+        "manifest": _file_manifest(out_dir, files),
         "returncode": proc.returncode,
         "stderr": proc.stderr or None,
         "source_revision": paths.file_revision(pcb),
@@ -500,12 +550,16 @@ def export_drill(
     pcb_path: str | Path,
     output_dir: str | Path | None = None,
     generate_map: bool = False,
-    map_format: str = "gerber",
+    map_format: str = "pdf",
     separate_th: bool = False,
     generate_report: bool = False,
     report_path: str | Path | None = None,
 ) -> dict:
     pcb = _require_file(pcb_path, ".kicad_pcb")
+    if generate_map and map_format not in DRILL_MAP_FORMATS:
+        raise ValueError(
+            "map_format must be one of {}".format(sorted(DRILL_MAP_FORMATS))
+        )
     out_dir = paths.normalize_path(output_dir) if output_dir else pcb.parent / "gerbers"
     out_dir.mkdir(parents=True, exist_ok=True)
     before = _snapshot_dir(out_dir)
@@ -520,11 +574,13 @@ def export_drill(
             args.extend(["--report-path", str(paths.normalize_path(report_path))])
     proc = run_cli([*args, str(pcb)])
     files = _diff_files(out_dir, before)
+    stale = sorted(name for name in before if name not in files)
     result = {
         "command": "export_drill",
         "output_dir": str(out_dir),
         "files": files,
         "files_in_output_dir": sorted(_snapshot_dir(out_dir)),
+        "stale_files": stale,
         "returncode": proc.returncode,
         "stderr": proc.stderr or None,
         "source_revision": paths.file_revision(pcb),

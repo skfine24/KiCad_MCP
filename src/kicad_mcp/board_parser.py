@@ -187,7 +187,7 @@ def read_board(
         raise FileNotFoundError(f"pcb not found: {pcb_path}")
     if pcb_path.suffix.lower() != ".kicad_pcb":
         raise ValueError(f"expected .kicad_pcb file, got: {pcb_path.name}")
-    root = sexpr.load_file(pcb_path)
+    root = sexpr.load_file_checked(pcb_path)
     if not root or root[0] != "kicad_pcb":
         raise ValueError(f"not a kicad_pcb file: {pcb_path.name}")
 

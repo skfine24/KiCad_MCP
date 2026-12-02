@@ -1,3 +1,229 @@
+# 2026-12-02: KiCad MCP server v0.9.8 (edit-safety hardening after EN4 CAM J7 work)
+
+## Summary
+
+- `src/kicad_mcp/pcb_edit.py`:
+  - `add_tracks` / `add_via` batch ops now use `find_net_strict` (never create a
+    net) and verify `GetNetname()` after insertion; a mismatch removes the item
+    and fails the batch (`net_not_found` / `net_mismatch`). Legacy standalone
+    `_ADD_TRACKS_SCRIPT` / `_ADD_VIA_SCRIPT` also verify the resolved name.
+  - `trim_track` adds `keep_mm` (name the endpoint that must stay), rejects
+    `from_mm` farther than 0.25 mm from an endpoint (`from_not_on_track`) and
+    refuses to collapse a track; new `set_track` sets both endpoints.
+  - `move_footprint` accepts `layer` and flips F.Cu <-> B.Cu like
+    `move_footprints`.
+  - Board text: `move_board_text` / `delete_board_text` ops and wrappers.
+  - `set_zone_connection` validates the mode (`full/thermal/none/tht_thermal/
+    inherited`); `add_zone` validates `pad_connection` and `island_removal`.
+  - `pcb_batch` failures return top-level `error` + `failed_operations`.
+  - `edit_begin` uses `paths.stage_local` (copies `.kicad_pro`); staging cleanup
+    removes the staged `.kicad_pro`.
+  - Footprint `layer` in board queries uses `pcbnew.LayerName()` (KiCad 10
+    `FOOTPRINT.GetLayerName()` returns `top_layer`/`bottom_layer`).
+  - `board_footprint_info` returns `models` with `expanded` and `exists`.
+- `src/kicad_mcp/paths.py`: `stage_local` also copies `fp-lib-table` /
+  `sym-lib-table` into the staging directory.
+- `src/kicad_mcp/kicad_cli.py`: `export_gerbers(profile="standard")` builds the
+  layer list from the board's declared copper layers (adds In1..InN);
+  `export_gerbers` / `export_drill` return `stale_files`; Gerber export returns a
+  SHA-256 `manifest`; `export_drill` validates `map_format`
+  (`pdf/gerberx2/ps/dxf/svg`) and defaults to `pdf`.
+- `src/kicad_mcp/mechanical.py`: `_expand_model` accepts `project_dir` and
+  expands `${KIPRJMOD}`; `check_3d_models` passes the PCB directory.
+- `src/kicad_mcp/sch_edit.py`: `sch_batch` ops `move_wire_endpoint` and
+  `set_wire` (UUID-based, rejects missing wires and collapsed wires).
+- `src/kicad_mcp/sch_parser.py`: `diff_netlists` (added/removed/changed nets and
+  nodes).
+- `src/kicad_mcp/server.py`: new tools `move_board_text`, `delete_board_text`,
+  `set_track`, `move_wire_endpoint`, `set_wire`, `trace_schematic_pin`,
+  `netlist_diff`; `move_footprint` gained `layer`; `trim_track` gained `keep_mm`,
+  `dry_run`, `expected_revision`; `edit_begin`/`edit_commit` docs clarified.
+- `src/kicad_mcp/__init__.py`: version stays 0.9.8 (final release).
+- `scripts/validate_skills.py`: tool count 132 -> 139.
+- `tests/test_edit_safety.py` (new): 20 tests for the above.
+- `README.md`: v0.9.8 notes, tool table, "Edit semantics" section.
+
+## Files Changed
+
+- `src/kicad_mcp/pcb_edit.py`
+- `src/kicad_mcp/paths.py`
+- `src/kicad_mcp/kicad_cli.py`
+- `src/kicad_mcp/mechanical.py`
+- `src/kicad_mcp/sch_edit.py`
+- `src/kicad_mcp/sch_parser.py`
+- `src/kicad_mcp/server.py`
+- `src/kicad_mcp/__init__.py`
+- `scripts/validate_skills.py`
+- `tests/test_edit_safety.py`
+- `README.md`
+- `log.md`
+
+## Reason
+
+The EN4 CAM J7 polarity fix exposed tool defects: `pcb_batch` silently attached
+a wrong net (GND tracks became VBAT/SW), `trim_track` moved the wrong endpoint,
+`export_gerbers(profile="standard")` omitted In1.Cu/In2.Cu on a 4-layer board,
+`edit_begin` staged the PCB without `.kicad_pro` so DRC used built-in rules
+(1039 violations), `set_zone_connection("solid")` failed silently, and
+`move_footprint` ignored the layer argument. Model-path and board-text gaps
+forced raw-file edits. The user asked to fix all identified P0/P1/P2 items.
+
+## Root Cause
+
+- Net lookup used `FindNet`, which returns a net even when the stored name
+  differs, and `pcb_batch` used a non-strict `find_net` that could create nets.
+- `trim_track` chose the endpoint by nearest `from_mm` without validating that
+  `from_mm` was actually an endpoint.
+- The Gerber layer profile was a fixed string without inner layers.
+- Staging copied only the PCB, not the project file/libraries.
+- Zone modes were looked up with `dict[key]` in the batch script, and the
+  wrapper passed unknown modes through.
+- `move_footprint` did not implement the flip logic already present in
+  `move_footprints`.
+
+## Validation
+
+- `python -m py_compile` on all changed modules: OK.
+- `.venv\Scripts\python.exe -m pytest tests -q`: **85 passed** (20 new).
+- `scripts/check_release.py`: `OK: version 0.9.8, 139 tools`.
+- `scripts/validate_skills.py`: passes (139 tools).
+- EN4 board (read-only checks):
+  - `export_gerbers(profile="standard")` -> In1_Cu.g1 + In2_Cu.g2 emitted,
+    returncode 0, 12-file manifest.
+  - `get_board_footprint_info("U12")` -> model expanded, `exists=True`.
+  - `get_board_footprint_info("J7")` -> `${KIPRJMOD}` model expanded,
+    `exists=True`; pads 1 +5V, 2 GND, 3 CAM_TX, 4 CAM_RX.
+  - `trace_schematic_pin("J7", n)` -> 1 +5V (6 nodes), 2 GND (132 nodes),
+    3 CAM_TX (2 nodes), 4 CAM_RX (2 nodes).
+  - `pcb_batch` dry-run: GND track accepted with net GND; bogus net rejected
+    with `net_not_found`; `trim_track(keep_mm=...)` kept the named endpoint.
+  - EN4 PCB/SCH SHA-256 unchanged
+    (`f0ed149f...` / `5e22ae45...`).
+
+
+
+## Summary
+
+- `src/kicad_mcp/routing_diag.py` (new): routing connectivity diagnostics —
+  `validate_routing` (netlist-vs-schematic connectivity self-check),
+  `find_near_miss` (almost-connected endpoint detection with exact gaps),
+  `explain_unconnected` (why a pad is unconnected + suggested route start),
+  `check_keepout_violations` (rule-area violations with fix guidance),
+  `copper_sliver_locations`, `predict_width_impact`, `suggest_stitching_vias`.
+- `src/kicad_mcp/backup.py` (new): `list_backups` (ranked with sha256/balance/
+  operation context) and `restore_backup` (corruption-checked restore).
+- `src/kicad_mcp/sexpr.py`: `check_balance` + `load_file_checked` — corruption
+  pre-check with descriptive errors pointing at backups; wired into
+  `sch_edit._load` and `board_parser.read_board`.
+- `src/kicad_mcp/pcb_edit.py`: batch ops `move_footprints` (bulk placement,
+  single transaction), `snap_footprints_to_grid`, `predict_width_impact`
+  (in-batch clearance simulation), `resize_via_uuid`, `delete_zone_uuid`,
+  `edit_zone_polygon`; wrapper functions `move_footprints` and
+  `predict_width_impact`.
+- `src/kicad_mcp/sch_edit.py`: batch ops `add_property` (LCSC/MPN fields),
+  `delete_no_connect`, `move_label`, `delete_label`, `set_title_block`.
+- `src/kicad_mcp/server.py`: 11 new tools registered (132 total):
+  validate_routing, find_near_miss, explain_unconnected,
+  check_keepout_violations, copper_sliver_locations, predict_width_impact,
+  suggest_stitching_vias, move_footprints, snap_to_grid, list_backups,
+  restore_backup. `autoroute` now returns a post-import keepout violation
+  check. Server `instructions` extended with skill auto-loading, LCSC-first
+  sourcing, and the KiCad wiring rules that caused repeated failures
+  (T-junctions don't auto-connect, same-net crossings don't connect, label
+  anchors must coincide, coordinate systems).
+- `src/kicad_mcp/__init__.py`: version bump 0.9.7 -> 0.9.8.
+- `scripts/validate_skills.py`: tool count 121 -> 132.
+- `README.md`: v0.9.8 release notes.
+
+## Reason
+
+User observed repeated failed work: "반복작업하면서 해결이 안되지만 계속 반복하는
+문제". During the EN4 drone FC routing session the agent repeated the same
+failed wiring pattern 6+ times (wire T-junctions don't auto-connect), edited
+raw files with regex 9 times (1 corruption), and burned ~40 minutes on a
+GATE2×VBAT conflict that a keepout/obstacle analyzer would have caught
+immediately. Full analysis in `docs/MCP_IMPROVEMENT_REPORT.md` (10 items).
+The skill auto-loading and LCSC-first sourcing instructions from the earlier
+draft v0.9.8 are merged into this release (v0.9.8 was never published to git).
+
+## Validation
+
+- `python scripts/check_release.py`: OK (version 0.9.8, 132 tools).
+- `python scripts/validate_skills.py`: OK (6 skills, 132 registered tools).
+- `pytest tests -q`: 65 passed.
+- Syntax checks: server.py, pcb_edit.py, sch_edit.py, routing_diag.py,
+  backup.py all parse.
+
+---
+
+# 2026-12-01: MCP improvement report (EN4 routing session)
+
+## Summary
+
+- Added `docs/MCP_IMPROVEMENT_REPORT.md`: 10 improvement items from the EN4
+  drone FC routing session, prioritized. Top item: missing failure-feedback
+  loop (agent repeated the same failed wiring pattern 6+ times because
+  mid-wire T-junctions don't connect and no connectivity self-check tool
+  existed). Other items: response schema standardization, batch coordinate
+  ops (file corruption from raw regex editing), keepout violation detection
+  in autoroute, sch/pcb batch op extensions, explain_unconnected debugger,
+  set_track_width impact analysis, stitching via suggestions, coordinate
+  system documentation, backup/restore UX.
+
+## Reason
+
+User observed: "repeated work that never solved the problem kept being
+repeated." Root causes are tool gaps documented with measured session data
+(~120 tool calls, 40% retry rate on wiring fixes, 9 raw-file edits with 1
+corruption).
+
+## Files Changed
+
+- `docs/MCP_IMPROVEMENT_REPORT.md` (new)
+- `log.md`
+
+## Validation
+
+- Report is documentation only; no tool behavior changed.
+
+---
+
+# 2026-12-01: KiCad MCP server draft v0.9.8 (skill auto-loading, pre-release)
+
+*Superseded by the combined v0.9.8 above — this draft was never published to git.*
+
+## Summary
+
+- `src/kicad_mcp/server.py`: `FastMCP("kicad")` now declares server-level
+  `instructions` that tell every connecting agent to load the PCB engineering
+  skills automatically (`general-pcb-design` first, then the stage-specific
+  review skills, `drone-pcb-design` for FC boards), to follow the read-only
+  review workflow with dry-run/revision-guard edits, and to prefer LCSC for
+  component sourcing and footprints (confirm stock/price with
+  `search_lcsc`/`get_lcsc_part`/`check_orderable_pcb_bom`; DigiKey/IC Mart as
+  fallback only).
+- `src/kicad_mcp/__init__.py`: version bump 0.9.7 -> 0.9.8.
+- `README.md`: v0.9.8 release notes.
+- No registered tool changed; the registry remains 121 tools.
+
+## Reason
+
+Skills were not applied automatically: each session had to remember to load
+them manually. MCP server `instructions` are delivered in the initialize
+result, so OpenCode injects them into every session that connects to the
+kicad MCP server, making the skill-loading rule automatic.
+
+## Validation
+
+- `python scripts/check_release.py`: OK (version 0.9.8, 121 tools).
+- `python scripts/validate_skills.py`: OK (6 skills, 121 registered tools).
+- Import check: `mcp.instructions` set and readable from the installed venv
+  (editable install, so the running server picks the change up after an MCP
+  client restart).
+- `pytest tests -q`: 65 passed.
+
+---
+
 # 2026-12-01: KiCad MCP server v0.9.7 (PCB engineering skill suite)
 
 ## Summary
