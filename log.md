@@ -1,3 +1,39 @@
+# 2026-12-03: Manufacturing verification fix + EN4 release check
+
+## Summary
+
+- `src/kicad_mcp/cpl.py`: BOM reference ranges such as `C27-C30` are expanded
+  before BOM/CPL comparison; THT designators excluded from the CPL are ignored
+  when `include_tht=False`.
+- `tests/test_cpl.py`: added range-expansion and THT-exclusion tests.
+- EN4 manufacturing release built and verified in a temporary output directory:
+  BOM 133 refs, CPL 126 SMD refs; 7 THT refs (J5-J7, M1-M4) are intentionally
+  absent from the CPL.
+- Gerbers include F.Cu/In1.Cu/In2.Cu/B.Cu plus mask/paste/silk/edge; PTH and
+  NPTH drill files are present.
+- Verification: `ok: true`, `cpl.ok: true`, `errors: []`; remaining warnings are
+  missing vendor rotation corrections.
+- Remaining board findings: 2 copper slivers, 3 tiny isolated GND islands,
+  29 edge-clearance violations, 60 ERC off-grid endpoints, 2 pin-to-pin and
+  7 footprints without a 3D model.
+
+## Files Changed
+
+- `src/kicad_mcp/cpl.py`
+- `tests/test_cpl.py`
+- `log.md`
+
+## Reason
+
+Remove false BOM/CPL missing-designator errors caused by grouped BOM ranges and
+THT exclusion, and confirm the EN4 manufacturing package is complete.
+
+## Validation
+
+- `manufacturing_service.verify`: `ok: true`, `cpl.ok: true`, `errors: []`.
+- `pytest tests`: **122 passed**.
+- `check_release.py`, `validate_skills.py`, `ci_check.py`: PASS.
+
 # 2026-12-03: EN4 ERC grid alignment + ERC cache context fix
 
 ## Summary

@@ -420,3 +420,36 @@ def test_npth_mask_only_is_not_through_hole(tmp_path):
     data = cpl._parse_pcb(pcb)
     by_ref = {fp.reference: fp for fp in data["footprints"]}
     assert by_ref["SW1"].through_hole is False
+
+
+def test_read_bom_refs_expands_ranges(tmp_path):
+    bom = tmp_path / "bom.csv"
+    bom.write_text(
+        '"Refs","Value"\n"C27-C30,C43-C46,R41-R44"\n',
+        encoding="utf-8",
+    )
+    refs = cpl._read_bom_refs(bom)
+    assert refs == {
+        "C27",
+        "C28",
+        "C29",
+        "C30",
+        "C43",
+        "C44",
+        "C45",
+        "C46",
+        "R41",
+        "R42",
+        "R43",
+        "R44",
+    }
+
+
+def test_bom_cpl_compare_ignores_tht_refs():
+    result = cpl._bom_cpl_compare(
+        {"J5", "C1", "C2"},
+        {"C1", "C2"},
+        ignored_in_cpl={"J5"},
+    )
+    assert result["missing_in_cpl"] == []
+    assert result["missing_in_bom"] == []

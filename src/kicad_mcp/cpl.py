@@ -522,6 +522,29 @@ def load_rotation_map(path: str | Path | None) -> list[tuple[str, float]]:
     return [(str(item[0]), float(item[1])) for item in data]
 
 
+_REF_RANGE = re.compile(r"^([A-Za-z_]+)(\d+)-([A-Za-z_]+)?(\d+)$")
+
+
+def _expand_refs(text: str) -> set[str]:
+    """Expand a BOM reference cell such as ``C27-C30,C43-C46``."""
+    refs: set[str] = set()
+    for token in re.split(r"[,\s]+", text):
+        token = token.strip().upper()
+        if not token:
+            continue
+        match = _REF_RANGE.match(token)
+        if not match:
+            refs.add(token)
+            continue
+        prefix = match.group(1) or match.group(3)
+        start, end = int(match.group(2)), int(match.group(4))
+        if start <= end and end - start <= 1000:
+            refs.update(f"{prefix}{index}" for index in range(start, end + 1))
+        else:
+            refs.add(token)
+    return refs
+
+
 def _read_bom_refs(bom_path: str | Path) -> set[str]:
     bom = paths.normalize_path(bom_path)
     if not bom.is_file():
@@ -538,10 +561,7 @@ def _read_bom_refs(bom_path: str | Path) -> set[str]:
             raise ValueError("BOM has no Refs/References/Designator column")
         refs: set[str] = set()
         for row in reader:
-            text = (row.get(ref_key) or "").strip()
-            for ref in re.split(r"[,\s]+", text):
-                if ref:
-                    refs.add(ref.upper())
+            refs.update(_expand_refs((row.get(ref_key) or "").strip()))
     return refs
 
 
@@ -680,11 +700,18 @@ def _audit_polarity(
     return audit
 
 
-def _bom_cpl_compare(bom_refs: set[str], cpl_refs: set[str]) -> dict:
+def _bom_cpl_compare(
+    bom_refs: set[str],
+    cpl_refs: set[str],
+    ignored_in_cpl: set[str] | None = None,
+) -> dict:
+    ignored = ignored_in_cpl or set()
     return {
         "bom_count": len(bom_refs),
         "cpl_count": len(cpl_refs),
-        "missing_in_cpl": sorted(bom_refs - cpl_refs, key=_ref_sort_key),
+        "missing_in_cpl": sorted(
+            (bom_refs - cpl_refs) - ignored, key=_ref_sort_key
+        ),
         "missing_in_bom": sorted(cpl_refs - bom_refs, key=_ref_sort_key),
         "matched": len(bom_refs & cpl_refs),
     }
@@ -766,7 +793,14 @@ def export_cpl(
     if bom_path:
         bom_refs = _read_bom_refs(bom_path)
         cpl_refs = {row["ref"].upper() for row in rows}
-        bom_cpl = _bom_cpl_compare(bom_refs, cpl_refs)
+        ignored = set()
+        if not include_tht:
+            ignored = {
+                fp.reference.upper()
+                for fp in data["footprints"]
+                if fp.reference and fp.through_hole
+            }
+        bom_cpl = _bom_cpl_compare(bom_refs, cpl_refs, ignored_in_cpl=ignored)
         for ref in bom_cpl["missing_in_cpl"]:
             errors.append({"type": "missing_in_cpl", "ref": ref})
         for ref in bom_cpl["missing_in_bom"]:
@@ -1017,7 +1051,14 @@ def verify_cpl(
     if bom_path:
         bom_refs = _read_bom_refs(bom_path)
         cpl_refs = set(cpl_by_ref)
-        bom_cpl = _bom_cpl_compare(bom_refs, cpl_refs)
+        ignored = set()
+        if not include_tht:
+            ignored = {
+                fp.reference.upper()
+                for fp in data["footprints"]
+                if fp.reference and fp.through_hole
+            }
+        bom_cpl = _bom_cpl_compare(bom_refs, cpl_refs, ignored_in_cpl=ignored)
         for ref in bom_cpl["missing_in_cpl"]:
             errors.append({"type": "missing_in_cpl", "ref": ref})
         for ref in bom_cpl["missing_in_bom"]:
