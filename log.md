@@ -1,3 +1,42 @@
+# 2026-12-03: EN4 silk-over-pad cleanup via project-local footprints
+
+## Summary
+
+- Trimmed 11 `B.SilkS` segments on Q3/Q4/Q5/D3/D4/D6 so they clear the
+  mounting pads M1-M4.
+- Created six unique project-local footprints in `libs/Drone.pretty`:
+  `SOT-23-3_EN4_Q3`, `SOT-23-3_EN4_Q4`, `SOT-23-3_EN4_Q5`,
+  `D_SOD-123F_EN4_D3`, `D_SOD-123F_EN4_D4`, `D_SOD-123F_EN4_D6`.
+- Updated the six board footprints' library IDs to `Drone:<unique>` so KiCad
+  DRC does not report `lib_footprint_mismatch`.
+- Silk over pad: 8 -> 0. DRC remains 0 errors / 2 warnings / 0 unconnected.
+- Board SHA-256: `c095f8ab...` ->
+  `dcb3b6125dc262e39f49465986359a154715758cbd330cda8e79e7f404c2e134`.
+- `tests/fixtures/en4_summary.json` updated.
+
+## Files Changed
+
+- `tests/fixtures/en4_summary.json`
+- `log.md`
+- EN4 board in the shared project folder (outside Git) and its pre-edit backup.
+- `libs/Drone.pretty` (six new project-local footprints).
+
+## Reason
+
+Remove silk over the mounting pads without adding library-mismatch warnings by
+keeping the modified footprints in the existing project-local library.
+
+## Validation
+
+- `board_validate`: DRC 0 errors / 2 warnings / 0 unconnected; silk over pad 0;
+  GND isolated groups 3; copper slivers 2; edge-clearance violations 29;
+  keepout violations 0; collinear overlap pairs 0.
+- `review_run`: CONDITIONAL.
+- `pytest tests`: **118 passed** with `KICAD_EN4_DIR` set.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `scripts/ci_check.py`: CI checks passed.
+
 # 2026-12-03: EN4 GND stitching vias (isolated groups 6 -> 3)
 
 ## Summary

@@ -1,5 +1,5 @@
 {
-  "sha256": "c095f8ab7a11b84cec4375080354d24331fbb716148d7b22ab2ea8073e2eeeef",
+  "sha256": "dcb3b6125dc262e39f49465986359a154715758cbd330cda8e79e7f404c2e134",
   "board_size": {
     "width_mm": 40,
     "height_mm": 45,
@@ -30,7 +30,7 @@
     "drc_unconnected": 0,
     "gnd_isolated_groups": 3,
     "copper_slivers": 2,
-    "silk_over_pad": 8,
+    "silk_over_pad": 0,
     "edge_clearance_violations": 29,
     "keepout_violations": 0,
     "collinear_overlap_pairs": 0
