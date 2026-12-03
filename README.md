@@ -10,6 +10,10 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
+> **v0.9.11 release:** the `lcsc-search` branch and tag `v0.9.11` contain the
+> core profile, Freerouting 2.6.0, service layer, CI and packaging updates.
+> `main` remains at v0.9.8 until that release is merged.
+
 Current release: **v0.9.8** — routing diagnostics suite (validate_routing,
 find_near_miss, explain_unconnected, check_keepout_violations,
 predict_width_impact, suggest_stitching_vias, copper_sliver_locations),
