@@ -18,7 +18,7 @@ procedure and checks below.
 - Start read-only; do not modify project files without explicit approval of the
   exact change.
 - On authorized edits, inspect the live tool schema, use `dry_run=True`,
-  `expected_revision` (from `sch_revision`) and `backup=True` where supported,
+  `expected_revision` (from `sch_describe`) and `backup=True` where supported,
   and `confirm=True` where the server requires it.
 - Report only results actually obtained in this task; never fabricate ERC counts
   or a PASS status.
@@ -27,7 +27,7 @@ procedure and checks below.
 ## Stop conditions
 Stop and report UNKNOWN when the authoritative revision is unclear, the
 schematic and PCB disagree, a required datasheet or load current is missing, or
-`run_erc` fails or returns no usable result.
+`sch_validate` fails or returns no usable result.
 
 ## Required inputs
 - KiCad project and `.kicad_sch` file.
@@ -120,26 +120,26 @@ Include I2C, SPI, UART, USB, CAN, RS-485, Ethernet, SWD/JTAG, PWM, ADC, RF, and 
 - Do not automatically accept a vendor search result as a valid substitute.
 
 ## KiCad_MCP tools
-Use actual registered schemas. Typical documented tools:
-- `read_schematic`
-- `list_components`
-- `export_netlist`
-- `list_nets`
-- `trace_net`
-- `run_erc`
-- `sch_revision`
-- `check_orderable_bom` and `bom_validate_mpn` where available and relevant
+Use actual registered schemas. Typical documented core tools:
+- `sch_describe`
+- `sch_component`
+- `sch_validate`
+- `board_net`
+- `project_diff`
+- `parts_bom`
 
-Use `run_erc` to obtain actual ERC output. Review severity and context; do not treat zero ERC errors as proof of schematic correctness.
+Use `sch_validate` to obtain actual ERC output. Review severity and context; do not treat zero ERC errors as proof of schematic correctness.
 
-Argument notes: `run_erc(schematic_path=..., severity=..., type_filter=..., include_items=True)`,
-`export_netlist(schematic_path=..., refresh=True)`,
-`list_nets(schematic_path=..., refresh=True)`,
-`trace_net(schematic_path=..., net_name=...)`,
-`sch_revision(schematic_path=...)`.
+Argument notes:
+- `sch_validate(schematic_path=..., include_items=True)`
+- `sch_describe(schematic_path=..., include_components=True)`
+- `sch_component(schematic_path=..., ref=...)`
+- `board_net(pcb_path=..., net=..., schematic_path=...)`
+- `project_diff(old_pcb_path=..., new_pcb_path=..., old_schematic_path=..., new_schematic_path=...)`
+- `parts_bom(action="validate", path=...)`
 
 ## Editing restrictions
-Do not call `sch_batch`, `sch_set_value`, `sch_set_property`, `sch_add_symbol`, `sch_add_wire`, or `sch_delete_item` unless the user explicitly authorizes the exact modification. If authorized, inspect tool schemas, use dry-run where supported, preserve a backup/revision, and report the changes.
+Do not call `sch_edit` or `board_edit` unless the user explicitly authorizes the exact modification. If authorized, inspect tool schemas, use dry-run where supported, preserve a backup/revision, and report the changes.
 
 ## Severity
 - CRITICAL: wrong pinout/polarity, unsafe power path, absolute-maximum violation, shorted supplies, missing essential ground, or likely destructive fault.

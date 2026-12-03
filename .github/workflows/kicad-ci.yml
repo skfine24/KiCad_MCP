@@ -1,0 +1,21 @@
+name: KiCad CI (manual)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  kicad:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Install KiCad
+        run: choco install kicad -y --no-progress
+      - name: KiCad integration and contract checks
+        run: python scripts/ci_kicad_check.py

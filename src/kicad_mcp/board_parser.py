@@ -206,7 +206,7 @@ def read_board(
     for fp in sexpr.get_all(root, "footprint"):
         lib_id = str(fp[1]) if len(fp) > 1 and not isinstance(fp[1], list) else None
         at = sexpr.get_first(fp, "at")
-        position = [str(v) for v in at[1:3]] if at else None
+        position = [float(v) for v in at[1:3]] if at else None
         layer_node = sexpr.get_value(fp, "layer")
         reference = _footprint_reference(fp)
         value = _footprint_value(fp)

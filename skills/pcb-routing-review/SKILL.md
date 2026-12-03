@@ -18,7 +18,7 @@ procedure below.
 - Start read-only; do not add, move, widen or delete tracks/vias, refill zones or
   autoroute without explicit approval of the exact change.
 - On authorized edits, inspect the live tool schema, use `dry_run=True`,
-  `expected_revision` (from `pcb_revision`) and `backup=True` where supported,
+  `expected_revision` (from `board_describe`) and `backup=True` where supported,
   and `confirm=True` where the server requires it.
 - Report only results actually obtained in this task; never fabricate DRC counts
   or claim zero unconnected nets without the tool output.
@@ -26,7 +26,7 @@ procedure below.
 
 ## Stop conditions
 Stop and report UNKNOWN when the PCB and netlist disagree, the stackup or copper
-weight is missing, the load current is unknown, or `run_drc` fails or returns no
+weight is missing, the load current is unknown, or `board_validate` fails or returns no
 usable result.
 
 ## Required inputs
@@ -104,28 +104,29 @@ Do not declare a power trace adequate without the required load and stackup data
 - Confirm zone refill and connectivity after edits.
 
 ## KiCad_MCP tools
-Typical documented tools:
-- `get_board_info`
-- `list_tracks`
-- `get_pad_info`
-- `find_duplicate_tracks`
-- `find_isolated_islands`
-- `run_drc`
-- `trace_net`
-- `pcb_revision`
+Typical documented core tools:
+- `board_describe`
+- `board_tracks`
+- `board_footprint`
+- `board_validate`
+- `board_net`
 - `render_pcb`
+- `power_analyze`
 
-Potential editing/repair tools include `pcb_batch`, `add_tracks`, `add_via`, `set_track_width`, `widen_net`, `refill_zones`, and `autoroute`. They must not be used unless the user authorizes modifications. Inspect actual schemas and dry-run/confirmation/revision behavior first.
+Potential editing/repair tools include `board_edit` and `autoroute_run`. They must not be used unless the user authorizes modifications. Inspect actual schemas and dry-run/confirmation/revision behavior first.
 
-Argument notes: `get_board_info(pcb_path=...)`,
-`list_tracks(pcb_path=..., net=..., layer=..., bbox=...)`,
-`run_drc(pcb_path=..., severity=..., type_filter=..., include_items=True)`.
+Argument notes:
+- `board_describe(pcb_path=...)`
+- `board_tracks(pcb_path=..., net=..., layer=..., bbox=..., limit=...)`
+- `board_validate(pcb_path=..., schematic_path=..., include_items=True)`
+- `power_analyze(pcb_path=..., requirements=[{net, current_a, copper_oz, temp_rise_c, max_drop_mv}])`
 
 Authorized autoroute sequence (each step writes files and needs approval):
-`check_autorouter()` → `export_dsn(pcb_path=..., dsn_path=...)` →
-`autoroute(pcb_path=..., confirm=True)` → `import_ses(pcb_path=..., ses_path=...)` →
-`refill_zones(pcb_path=...)` → `run_drc(pcb_path=...)`.
-Never claim the routed board is clean until `run_drc` output confirms it.
+`system_info()` → `autoroute_plan(pcb_path=...)` →
+`autoroute_run(pcb_path=..., confirm=True)` →
+`board_validate(pcb_path=..., schematic_path=...)` →
+`manufacturing_build(...)`.
+Never claim the routed board is clean until `board_validate` output confirms it.
 
 ## Important limitations
 - DRC does not prove current capacity, voltage drop, thermal margin, impedance, crosstalk, or EMC compliance.

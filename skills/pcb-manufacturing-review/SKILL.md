@@ -19,7 +19,7 @@ and checks below.
 ## Authorization and evidence
 - Start read-only; do not generate, overwrite or delete release files without
   explicit approval of the target directory and the exact outputs.
-- `manufacturing_profile` and `export_dsn` write files; treat them as authorized
+- `manufacturing_build` and `autoroute_plan` write files; treat them as authorized
   writes. Use `expected_revision`/`backup=True` where supported.
 - Report only files and results actually produced in this task; never claim a
   file exists, was inspected or passed without the tool result.
@@ -101,31 +101,25 @@ Verify:
 - Confirm no silkscreen obscures pads, fiducials, or polarity marks.
 
 ### 7. Manufacturing manifest
-Use the supported `manufacturing_profile` tool where appropriate to generate the supplier profile outputs and manifest.
-Use `verify_manufacturing_output` to validate the generated deliverables.
-Use `verify_cpl` to compare CPL against PCB/BOM/schematic where supported.
+Use the supported `manufacturing_build` tool where appropriate to generate the supplier profile outputs and manifest.
+Use `manufacturing_verify` to validate the generated deliverables.
+Use `manufacturing_verify` to compare CPL against PCB/BOM/schematic where supported.
 Record hashes and output paths returned by tools.
 
 Do not claim a file exists, was inspected, or passed unless the tool result confirms it.
 
 ## KiCad_MCP tools
-Typical documented tools:
-- `run_erc`, `run_drc`
-- `mechanical_check`, `check_courtyard`, `check_component_overlaps`, `check_silk_overlaps`, `board_edge_clearance`
-- `export_gerbers`, `export_drill`, `export_bom`, `export_pos`, `export_cpl`
-- `verify_cpl`, `manufacturing_profile`, `verify_manufacturing_output`
-- `export_step`, `export_pdf`
+Typical documented core tools:
+- `board_validate`, `sch_validate`
+- `manufacturing_build`, `manufacturing_verify`
+- `parts_bom`
 
 Inspect live schemas before use. Export tools may write files; use only after the user authorizes the export and target directory.
 
-Argument notes: `export_gerbers(pcb_path=..., output_dir=..., layers=..., profile=...)`,
-`export_drill(pcb_path=..., output_dir=...)`,
-`export_bom(schematic_path=..., output_path=...)`,
-`export_pos(pcb_path=..., output_path=...)`,
-`export_cpl(pcb_path=..., output_path=..., bom_path=..., schematic_path=..., include_tht=..., strict=...)`,
-`verify_cpl(pcb_path=..., cpl_path=..., bom_path=..., schematic_path=..., position_tolerance_mm=..., rotation_tolerance_deg=..., strict=...)`,
-`manufacturing_profile(pcb_path=..., schematic_path=..., output_dir=..., profile=...)`,
-`verify_manufacturing_output(output_dir=..., manifest_path=...)`.
+Argument notes:
+- `manufacturing_build(pcb_path=..., schematic_path=..., output_dir=..., profile=..., include_step=..., include_pdf=..., include_bom=..., include_cpl=...)`
+- `manufacturing_verify(pcb_path=..., output_dir=..., manifest_path=..., cpl_path=..., bom_path=..., schematic_path=...)`
+- `parts_bom(action="validate", path=...)`
 
 ## Release blocking conditions
 Block manufacturing release for:

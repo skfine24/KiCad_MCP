@@ -3137,13 +3137,20 @@ def trim_track(
         if not (isinstance(keep_mm, (list, tuple)) and len(keep_mm) == 2):
             raise ValueError("keep_mm must be [x, y] in mm")
         operation["keep_mm"] = [float(keep_mm[0]), float(keep_mm[1])]
-    return pcb_batch(
+    batch = pcb_batch(
         pcb_path,
         [operation],
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,
     )
+    if batch.get("ok"):
+        operations = (batch.get("result") or {}).get("operations") or []
+        if operations and operations[0].get("result"):
+            operation_result = operations[0]["result"]
+            batch["result"].update(operation_result)
+            batch.update(operation_result)
+    return batch
 
 
 def set_track(
