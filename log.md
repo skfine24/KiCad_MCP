@@ -1,3 +1,46 @@
+# 2026-12-03: EN4 ERC grid alignment + ERC cache context fix
+
+## Summary
+
+- Moved 33 off-grid symbols on EN4 to the 50 mil connection grid and moved
+  109 connected wire endpoints with them.
+- ERC: 0 errors / 0 unconnected; `endpoint_off_grid` 94 -> 60;
+  `pin_to_pin` remains 2.
+- The remaining 60 off-grid items are wire endpoints not attached to the moved
+  symbol pins. A full endpoint snap eliminated them but introduced a
+  `multiple_net_names` error, so it was not applied.
+- `services/schematic.py`: ERC and netlist cache keys now include the schematic
+  path, `.kicad_pro`, `sym-lib-table` and `fp-lib-table` revisions. This avoids
+  reusing an ERC result from a same-SHA copy with a different library context
+  (the copy previously reported 15 `footprint_link_issues` and 9
+  `lib_symbol_issues`).
+- `tests/test_erc_cache.py` (new) covers the cache context key.
+
+## Files Changed
+
+- `src/kicad_mcp/services/schematic.py`
+- `tests/test_erc_cache.py` (new)
+- `log.md`
+- EN4 schematic in the shared project folder (outside Git) and its pre-edit
+  backup.
+
+## Reason
+
+Reduce the off-grid ERC warnings with a connectivity-preserving symbol/wire
+move, and make ERC caching context-aware so staged copies cannot poison the
+cache with false library-link warnings.
+
+## Validation
+
+- Direct `kicad_cli.run_erc` on EN4: 0 errors / 62 warnings
+  (60 `endpoint_off_grid`, 2 `pin_to_pin`), 0 unconnected.
+- `schematic_service.validate` after the cache fix: same 62 warnings, no
+  `footprint_link_issues` or `lib_symbol_issues`.
+- `pytest tests`: **119 passed**.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `scripts/ci_check.py`: CI checks passed.
+
 # 2026-12-03: EN4 silk-over-pad cleanup via project-local footprints
 
 ## Summary

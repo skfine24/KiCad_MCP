@@ -22,6 +22,24 @@ def _kicad_version() -> str:
         return "unknown"
 
 
+def _file_revision(path: Path) -> str | None:
+    return _revision(path) if path.is_file() else None
+
+
+def _schematic_context(sch: Path) -> dict:
+    """Return the project/library revisions that affect ERC and netlisting.
+
+    The schematic SHA alone is not enough: two copies with the same schematic
+    can resolve different project libraries and produce different ERC results.
+    """
+    return {
+        "path": str(sch),
+        "project": _file_revision(sch.with_suffix(".kicad_pro")),
+        "sym_lib_table": _file_revision(sch.parent / "sym-lib-table"),
+        "fp_lib_table": _file_revision(sch.parent / "fp-lib-table"),
+    }
+
+
 def netlist_for(sch: Path) -> dict:
     out = Path(tempfile.gettempdir()) / "kicad-mcp" / "core-netlists" / f"{sch.stem}.net"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -37,7 +55,10 @@ def cached_netlist(sch: Path) -> dict:
     return DEFAULT_CACHE.get(
         "netlist",
         _revision(sch),
-        {"kicad_version": _kicad_version()},
+        {
+            "kicad_version": _kicad_version(),
+            "context": _schematic_context(sch),
+        },
         lambda: netlist_for(sch)["data"],
     )["data"]
 
@@ -47,6 +68,7 @@ def cached_erc(sch: Path, include_items: bool, limit: int | None) -> dict:
         "kicad_version": _kicad_version(),
         "include_items": include_items,
         "limit": limit,
+        "context": _schematic_context(sch),
     }
     return DEFAULT_CACHE.get(
         "erc",
