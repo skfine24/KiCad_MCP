@@ -20,7 +20,7 @@ procedure below.
 - Start read-only; do not move, rotate, place, replace or delete footprints
   without explicit approval of the exact change.
 - On authorized edits, inspect the live tool schema, use `dry_run=True`,
-  `expected_revision` (from `pcb_revision`) and `backup=True` where supported,
+  `expected_revision` (from `board_describe`) and `backup=True` where supported,
   and `confirm=True` where the server requires it.
 - Report only results actually obtained in this task; never fabricate overlap or
   clearance results.
@@ -101,27 +101,18 @@ Check that signal and power flow are logical and that high-noise blocks are not 
 - Consider rework access for fine-pitch and bottom-side components.
 
 ## KiCad_MCP tools
-Use actual registered schemas. Typical documented tools:
-- `get_board_info`
-- `get_board_footprint_info`
-- `get_pad_info`
-- `get_footprint_bbox`
-- `check_component_overlaps`
-- `check_courtyard`
-- `mechanical_check`
-- `board_edge_clearance`
-- `check_silk_overlaps`
+Use actual registered schemas. Typical documented core tools:
+- `board_describe`
+- `board_footprint`
+- `board_validate`
 - `render_pcb`
 
 Use `render_pcb` for visual context when supported, but do not rely on rendering alone for exact clearances.
 
-Argument notes: `get_board_info(pcb_path=...)`,
-`get_board_footprint_info(pcb_path=..., ref=...)`,
-`get_footprint_bbox(pcb_path=..., ref=...)`,
-`check_component_overlaps(pcb_path=..., min_gap_mm=...)`,
-`check_courtyard(pcb_path=...)`,
-`mechanical_check(pcb_path=..., min_edge_clearance_mm=...)`,
-`board_edge_clearance(pcb_path=..., min_mm=...)`.
+Argument notes:
+- `board_describe(pcb_path=..., include_footprints=True)`
+- `board_footprint(pcb_path=..., ref=...)`
+- `board_validate(pcb_path=..., min_edge_clearance_mm=...)`
 
 ## Editing restrictions
 Do not move, rotate, replace, delete, or place footprints without explicit authorization. For authorized changes, use supported transactional tools, dry-run, expected revision, backup, and post-change DRC/mechanical checks where available.

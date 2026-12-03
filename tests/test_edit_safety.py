@@ -135,6 +135,8 @@ def test_trim_track_keep_mm_moves_the_other_end():
         pcb, uuid, from_mm=[20, 10], to_mm=[25, 10], keep_mm=[10, 10], backup=False
     )
     assert trimmed["ok"], trimmed
+    assert trimmed["result"]["trimmed"] is True
+    assert trimmed["trimmed"] is True
     op = trimmed["result"]["operations"][0]["result"]
     assert op["moved_end"] == "end"
     assert op["kept_end"] == "start"

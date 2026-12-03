@@ -35,13 +35,13 @@ flight safety.
 2. Present findings and a minimal change plan.
 3. Wait for explicit approval of the exact changes.
 4. On approval, inspect the live tool schema, then use `dry_run=True`,
-   `expected_revision` (from `pcb_revision`/`sch_revision`) and `backup=True`
+   `expected_revision` (from `board_describe`/`sch_describe`) and `backup=True`
    where supported; add `confirm=True` where the server requires it.
 5. Apply one logical change at a time, re-run the affected checks, and report
    the actual results.
 
-Never modify files as part of an inspection or review. `pcb_batch` and
-`sch_batch` are WRITE tools even when `dry_run=True`; they require authorization.
+Never modify files as part of an inspection or review. `board_edit` and
+`sch_edit` are WRITE tools even when `dry_run=True`; they require authorization.
 
 ## Stop conditions
 Stop and ask, or report UNKNOWN, when:
@@ -169,12 +169,12 @@ If critical information is missing, list it explicitly. Continue with a bounded 
 | Stage | Skill | Primary evidence |
 |---|---|---|
 | 1. Project inspection | `general-pcb-design` | file inventory, revisions, requirements |
-| 2. Schematic review | `pcb-schematic-review` | `read_schematic`, `run_erc`, netlist |
+| 2. Schematic review | `pcb-schematic-review` | `sch_describe`, `sch_validate`, netlist |
 | 3. Component selection review | `pcb-schematic-review` | datasheets, MPN, orderability |
-| 4. Component placement review | `pcb-placement-review` | `get_board_info`, overlap/courtyard/mechanical |
-| 5. Routing review | `pcb-routing-review` | `list_tracks`, `run_drc` |
+| 4. Component placement review | `pcb-placement-review` | `board_describe`, overlap/courtyard/mechanical |
+| 5. Routing review | `pcb-routing-review` | `board_tracks`, `board_validate` |
 | 6. Electrical verification | `pcb-routing-review` | DRC, current and voltage-drop calculations |
-| 7. Mechanical verification | `pcb-placement-review` | `mechanical_check`, edge/courtyard/3D |
+| 7. Mechanical verification | `pcb-placement-review` | `board_validate`, edge/courtyard/3D |
 | 8. Manufacturing verification | `pcb-manufacturing-review` | Gerber/drill/BOM/CPL + manifest |
 | 9. Final engineering report | `general-pcb-design` | combined findings, PASS/CONDITIONAL/FAIL |
 
@@ -184,24 +184,24 @@ report must state which stages were not performed.
 ## KiCad_MCP tool-use guidance
 Use only tools actually registered by the connected KiCad_MCP server. Tool names and schemas must be inspected from the live MCP tool list when uncertain.
 
-Typical read/review tools documented by the repository include:
-- `get_kicad_version`, `doctor`, `get_board_info`, `read_schematic`
-- `list_components`, `export_netlist`, `list_nets`, `trace_net`
-- `get_board_footprint_info`, `get_pad_info`, `list_tracks`
-- `run_erc`, `run_drc`, `mechanical_check`, `check_courtyard`
-- `check_component_overlaps`, `check_silk_overlaps`, `board_edge_clearance`
+Typical read/review tools in the core profile:
+- `system_info`, `project_describe`, `board_describe`, `sch_describe`
+- `board_footprint`, `board_net`, `board_tracks`
+- `board_validate`, `sch_validate`, `drc_fix_plan`, `power_analyze`
 
-Editing tools such as `pcb_batch`, `sch_batch`, `place_footprint`, `add_tracks`, `add_via`, `autoroute`, and `edit_commit` are not review tools. Use them only after explicit authorization and after checking their current schemas, safety flags, dry-run behavior, and revision guards.
+Editing tools such as `board_edit`, `sch_edit`, `autoroute_run`, and
+`manufacturing_build` are not review tools. Use them only after explicit
+authorization and after checking their current schemas, safety flags, dry-run
+behavior, and revision guards.
 
 Argument notes (always re-check the live schema before calling):
-- `run_erc(schematic_path=..., severity=..., type_filter=..., include_items=True)`
-- `run_drc(pcb_path=..., severity=..., type_filter=..., include_items=True, schematic_parity=True)`
-- `get_board_info(pcb_path=...)`, `get_board_footprint_info(pcb_path=..., ref=...)`
-- `check_component_overlaps(pcb_path=..., min_gap_mm=...)`
-- `board_edge_clearance(pcb_path=..., min_mm=...)`
-- `mechanical_check(pcb_path=..., min_edge_clearance_mm=...)`
-- `export_cpl(pcb_path=..., output_path=..., bom_path=..., schematic_path=..., include_tht=..., strict=...)`
-- `verify_cpl(pcb_path=..., cpl_path=..., bom_path=..., schematic_path=..., position_tolerance_mm=..., rotation_tolerance_deg=..., strict=...)`
+- `sch_validate(schematic_path=..., include_items=True)`
+- `board_validate(pcb_path=..., schematic_path=..., include_items=True)`
+- `board_describe(pcb_path=...)`, `board_footprint(pcb_path=..., ref=...)`
+- `board_tracks(pcb_path=..., net=..., layer=..., bbox=...)`
+- `manufacturing_build(pcb_path=..., schematic_path=..., output_dir=..., profile=...)`
+- `manufacturing_verify(pcb_path=..., output_dir=..., manifest_path=..., cpl_path=..., bom_path=..., schematic_path=...)`
+- `power_analyze(pcb_path=..., requirements=[{net, current_a, ...}])`
 
 ## Report format
 Every review must contain:

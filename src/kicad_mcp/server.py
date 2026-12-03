@@ -6,8 +6,9 @@ from pathlib import Path
 from fastmcp import Context, FastMCP
 from fastmcp.resources import ResourceSecurity
 
-from . import backup, board_parser, bom, cpl, diagnostics, ipc, kicad_cli, library, manufacturing, mechanical, paths, pcb_edit, routing_diag, sch_edit, sch_parser, sourcing
+from . import backup, board_parser, bom, cpl, diagnostics, ipc, kicad_cli, legacy, library, manufacturing, mechanical, paths, pcb_edit, routing_diag, sch_edit, sch_parser, sourcing
 from . import autoroute as freerouting
+from .services import board as board_service
 from .parts import purchase
 from .parts.http import RateLimitedSession
 from .parts.sites import digikey, icmart, lcsc
@@ -15,6 +16,9 @@ from .parts.sites import digikey, icmart, lcsc
 mcp = FastMCP(
     "kicad",
     instructions=(
+        "KiCad MCP full profile (legacy compatibility surface, 139 tools). "
+        "Prefer the core profile (KICAD_MCP_PROFILE=core, 26 tools) for new "
+        "work; the full profile remains for legacy workflows.\n"
         "KiCad MCP server for schematic/PCB inspection, editing, DRC/ERC, JLCPCB "
         "manufacturing exports, LCSC sourcing, and Freerouting autorouting.\n"
         "WIRING RULES (critical for schematic editing):\n"
@@ -56,6 +60,12 @@ mcp = FastMCP(
         "pattern). Use DigiKey/IC Mart only as fallback when LCSC has no suitable "
         "or in-stock part, and record the supplier part number (LCSC part number "
         "preferred) on the schematic/PCB fields.\n"
+        "Freerouting autoroute: run check_autorouter first; if it reports a "
+        "missing/old JAR or java_security_ok=false (Temurin 25.0.5.1+2+ "
+        "required), build Freerouting 2.6.0 from Git with "
+        "scripts/install_freerouting_from_git.ps1 (preferred) or install the "
+        "official KiCad plugin. autoroute requires confirm=True and writes the "
+        "board.\n"
         "Treat ERC/DRC as necessary checks, not proof of electrical correctness. "
         "Never claim a part is orderable unless LCSC/DigiKey stock and price are "
         "confirmed by a tool result."
@@ -1388,15 +1398,20 @@ def get_board_footprint_info(pcb_path: str, ref: str) -> dict:
     """Read a board footprint (not a library footprint): pads, nets, attributes, fields and bbox.
 
     Use this for a placed reference such as ``R16`` or ``J4``.  For a library
-    footprint definition use ``get_footprint_info``.
+    footprint definition use ``get_footprint_info``.  Legacy full-profile tool;
+    prefer ``board_footprint`` in the core profile.
     """
-    return pcb_edit.board_footprint_info(_resolve(pcb_path), ref)
+    return board_service.footprint(_resolve(pcb_path), ref)["data"]
 
 
 @mcp.tool(annotations=READ_ONLY)
 def get_pad_info(pcb_path: str, ref: str) -> dict:
-    """Read the pads of one placed footprint: number, net, type, size, drill and zone connection."""
-    return pcb_edit.pad_info(_resolve(pcb_path), ref)
+    """Read the pads of one placed footprint: number, net, type, size, drill and zone connection.
+
+    Legacy full-profile tool; prefer ``board_footprint`` in the core profile.
+    """
+    data = board_service.footprint(_resolve(pcb_path), ref)["data"]
+    return {"reference": data.get("reference"), "pads": data.get("pads")}
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -1936,10 +1951,13 @@ def import_ses(
 
 @mcp.tool(annotations=READ_ONLY)
 def check_autorouter() -> dict:
-    """Check Freerouting 2.6.0+ and Java 25+ readiness with manual install steps.
+    """Check Freerouting 2.6.0+ and Java 25+ readiness with install guidance.
 
     Use this before ``autoroute``.  ``ok:false`` means the JAR is missing or
     older than 2.6.0, or Java is older than 25; follow ``install_guide``.
+    ``install_source`` is ``git`` when the JAR was built by
+    ``scripts/install_freerouting_from_git.ps1`` (metadata in ``install``),
+    otherwise ``kicad-plugin``, ``managed`` or ``override``.
     ``autoroute`` refuses to run with an older JAR.
     """
     return freerouting.check_autorouter()
@@ -1953,20 +1971,61 @@ def autoroute(
     dsn_path: str | None = None,
     ses_path: str | None = None,
     backup: bool = True,
+    use_project_rules: bool = True,
+    ignore_net_classes: list[str] | None = None,
+    priority_net_classes: list[str] | None = None,
+    via_costs: int | None = None,
+    plane_via_costs: int | None = None,
+    plane_nets: list[str] | None = None,
+    optimizer_enabled: bool = True,
+    optimizer_patience: str | None = "balanced",
+    optimizer_max_passes: int | None = None,
+    optimizer_improvement_threshold: float | None = None,
+    optimizer_via_nudge: bool = False,
+    plane_as_priority: bool = False,
+    plane_share_gap_um: int | None = None,
+    stagnation_pass_limit: int | None = None,
+    max_threads: int | None = None,
+    seed: int | None = None,
+    refill: bool = True,
+    disable_analytics: bool = True,
+    language: str = "en",
     confirm: bool = False,
 ) -> dict:
-    """Route a PCB with Freerouting 2.6.0 and import the SES result.
+    r"""Route a PCB with Freerouting 2.6.0 and import the SES result.
 
     Exports a Specctra DSN, runs the Freerouting 2.6.0 executable JAR with a
-    Java 25+ runtime, and imports the SES back into the board. The JAR is
-    auto-detected from the official KiCad Freerouting plugin; override with
-    FREEROUTING_JAR and FREEROUTING_JAVA.  The tool refuses a JAR older than
-    2.6.0 and returns the manual install steps; run ``check_autorouter`` first.
+    Java 25+ runtime, imports the SES back into the board, and (by default)
+    refills copper zones. The JAR is auto-detected from the MCP-managed Git
+    install (``%USERPROFILE%\.kicad-mcp\freerouting``) or the official KiCad
+    plugin; override with FREEROUTING_JAR and FREEROUTING_JAVA. The tool
+    refuses a JAR older than 2.6.0; run ``check_autorouter`` first.
 
-    After import the response includes a keepout violation check — if the
-    router placed tracks inside rule-area zones, ``keepout_violations`` lists
-    them with suggested fixes (shrink the zone, delete the tracks, or remove
-    the keepout).
+    Recommended usage:
+    - ``use_project_rules=True`` (default) passes the DSN plus the
+      ``.kicad_pcb`` / ``.kicad_pro`` / ``.kicad_dru`` files, so Freerouting
+      honours zone clearances, copper-to-edge/hole clearances, minimum track
+      width and KiCad custom rules (the DSN alone carries net-class clearances
+      only).
+    - ``ignore_net_classes=["GND"]`` when GND is handled by copper zones;
+      ``priority_net_classes`` routes critical nets (USB, analog) first.
+    - ``plane_as_priority=True`` routes plane-net SMD pads to their plane first
+      (useful for GND pours); ``plane_share_gap_um`` lets adjacent plane pads
+      share one via.
+    - ``optimizer_patience`` is ``balanced`` (default), ``patient`` (congested
+      boards) or ``exhaustive`` (quality, long runtime). ``optimizer_via_nudge``
+      can reduce vias further.
+    - ``refill=True`` refills zones after import; run ``run_drc`` afterwards.
+    - ``seed`` makes the item order reproducible; ``via_costs`` (default 50)
+      controls via usage.
+    - The response includes ``routing_result`` from Freerouting's
+      ``--router.result_json`` manifest when available.
+
+    ``autoroute`` passes ``-XX:-UseBASE64Intrinsics`` to the JVM to mitigate
+    the OpenJDK Base64 intrinsics advisory (CVE-2026-114938). After import the
+    response includes a keepout violation check — if the router placed tracks
+    inside rule-area zones, ``keepout_violations`` lists them with suggested
+    fixes.
     """
     _require_confirm(confirm, "autoroute")
     result = freerouting.autoroute(
@@ -1976,6 +2035,25 @@ def autoroute(
         dsn_path=_resolve(dsn_path) if dsn_path else None,
         ses_path=_resolve(ses_path) if ses_path else None,
         backup=backup,
+        use_project_rules=use_project_rules,
+        ignore_net_classes=ignore_net_classes,
+        priority_net_classes=priority_net_classes,
+        via_costs=via_costs,
+        plane_via_costs=plane_via_costs,
+        plane_nets=plane_nets,
+        optimizer_enabled=optimizer_enabled,
+        optimizer_patience=optimizer_patience,
+        optimizer_max_passes=optimizer_max_passes,
+        optimizer_improvement_threshold=optimizer_improvement_threshold,
+        optimizer_via_nudge=optimizer_via_nudge,
+        plane_as_priority=plane_as_priority,
+        plane_share_gap_um=plane_share_gap_um,
+        stagnation_pass_limit=stagnation_pass_limit,
+        max_threads=max_threads,
+        seed=seed,
+        refill=refill,
+        disable_analytics=disable_analytics,
+        language=language,
     )
     # post-import keepout violation check (Freerouting may ignore KiCad
     # rule-area zones depending on version/settings)
@@ -2710,6 +2788,21 @@ def project_resource(path: str) -> str:
     """PCB plus merged schematic net inventory for the given PCB path."""
     return json.dumps(
         board_parser.read_board(_resolve(path), include_schematic_nets=True),
+        ensure_ascii=False,
+    )
+
+
+@mcp.resource("kicad://capabilities")
+def capabilities_resource() -> str:
+    """Full-profile capabilities and the core-profile compatibility map."""
+    return json.dumps(
+        {
+            "profile": "full",
+            "tool_count": 139,
+            "core_profile": "KICAD_MCP_PROFILE=core",
+            "core_tools": legacy.CORE_TOOLS,
+            "legacy_map": legacy.LEGACY_TOOL_MAP,
+        },
         ensure_ascii=False,
     )
 

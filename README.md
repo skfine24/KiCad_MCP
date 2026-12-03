@@ -10,12 +10,131 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.8** — routing diagnostics suite (validate_routing,
-find_near_miss, explain_unconnected, check_keepout_violations,
-predict_width_impact, suggest_stitching_vias, copper_sliver_locations),
-bulk placement (move_footprints, snap_to_grid), backup management
-(list_backups, restore_backup), extended sch_batch ops, skill auto-loading,
-LCSC-first sourcing, and edit-safety hardening (139 tools).
+Current release: **v0.9.11** ??extends the core profile with revision caching,
+project diff, parts search/BOM, IPC-2221 power analysis and a DRC fix plan.
+Core: 26 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
+remains available.
+
+## What's new in v0.9.11
+
+- **Revision cache**: `RevisionCache` (`adapters/cache.py`) stores board,
+  netlist, DRC and ERC results keyed by file SHA + parameters; `system_info`
+  reports cache stats. `board_describe`, `project_describe`, `board_net`,
+  `board_validate` and `sch_validate` use the cache.
+- **`project_diff`**: compares two PCB revisions (stats, board geometry,
+  netclasses, nets, footprints) and optionally two schematic netlists.
+- **`parts_search`**: DigiKey Korea / IC Mart / LCSC search (`site=all`).
+- **`parts_bom`**: `validate` (MPN), `enrich` (schematic ??BOM), or
+  `orderability` (LCSC sourcing report).
+- **`power_analyze`**: IPC-2221 width and voltage-drop check for power nets;
+  copper weight comes from the stackup when present, otherwise reported as an
+  assumption. Never claims PASS without width/track data.
+- **`drc_fix_plan`**: groups DRC, silk-over-pad, isolated GND, sliver, keepout,
+  duplicate-track and edge-clearance findings with the next tool/params.
+- **Stackup resource**: `kicad://stackup/{path}` returns stackup + netclasses.
+- **pcbnew bundle**: islands, duplicate tracks, mechanical and silk checks run in
+  one pcbnew process/board load; `board_validate` drops from ~20 s to ~3 s after
+  the first DRC cache fill.
+- **`manufacturing_release`**: build + verify + zip + manifest consistency in
+  one call, returning PASS/FAIL with build and verification details.
+- **Review report artifact**: `review_run(report_dir=...)` writes JSON and
+  Markdown reports with the status and board/schematic/manufacturing summaries.
+- **Service layer**: `domain/models.py` plus `services/board.py`,
+  `schematic.py`, `validation.py`, `manufacturing.py`, `review.py`,
+  `parts.py`, `autoroute.py`, `project.py`; core tools are thin wrappers.
+- **Metrics**: `adapters/metrics.py` writes JSONL cache/tool/service timings;
+  `system_info` reports `cache` and `metrics` summaries (hit/miss, avg/max ms
+  for tools and services).
+- **Contract tests**: `tests/test_core_contract.py` asserts the core response
+  schemas; `tests/fixtures/en4_summary.json` + `tests/test_en4_golden.py` pin
+  the EN4 board summary and validation counts.
+- **Legacy full profile**: the core profile is the default; the 139-tool full
+  profile remains available with `KICAD_MCP_PROFILE=full` for compatibility.
+- **CI**: `.github/workflows/ci.yml` runs `scripts/ci_check.py` (compile,
+  release metadata, skill validation, encoding and metrics tests).
+- **Metrics expansion**: heavy core tools are wrapped with `@track`; the metrics
+  summary includes cache hit rate and the slowest tools/services.
+- **Cleanup**: legacy helper functions were removed from `core_server.py`; the
+  core tools now call the service layer only.
+- **Migration**: `docs/MIGRATION.md` maps full-profile tools to core equivalents;
+  the full profile exposes `kicad://capabilities` with the map and core tools.
+- **Packaging**: `scripts/package_release.py` builds wheel/sdist, verifies the
+  wheel version against `__version__`, and writes `dist/SHA256SUMS.txt`; CI runs
+  it after the metadata/skill checks.
+- **KiCad CI**: `.github/workflows/kicad-ci.yml` (manual) installs KiCad and runs
+  integration, core-contract and EN4-golden checks.
+- **Full-server adoption**: `get_board_footprint_info`/`get_pad_info` now call
+  the board service; the full profile remains a compatibility surface.
+- **Core surface**: 26 tools, 8 resources, 4 prompts.
+- **Services/adapters**: `services/diff.py`, `services/power.py`,
+  `adapters/cache.py` added as the first layer-separation step.
+
+## What's new in v0.9.10
+
+- **Core profile** (`KICAD_MCP_PROFILE=core`): a compact capability-oriented
+  surface for agents:
+  - `system_info`, `system_capabilities`
+  - `project_describe`
+  - `board_describe`, `board_footprint`, `board_net`, `board_edit`, `board_validate`
+  - `sch_describe`, `sch_component`, `sch_edit`, `sch_validate`
+  - `manufacturing_build`, `manufacturing_verify`
+  - `autoroute_plan`, `autoroute_run`, `autoroute_compare`
+  - `review_run`
+- **Resources** for large data: `kicad://project/{path}`, `kicad://board/{path}`,
+  `kicad://schematic/{path}`, `kicad://netlist/{path}`, `kicad://drc/{path}`,
+  `kicad://erc/{path}`, `kicad://manufacturing/{dir}`.
+- **Prompts**: `review_board`, `release_board`, `autoroute_board`, `fix_drc`.
+- **Schema fix**: `get_board_info`/`board_describe` footprint `position_mm` now
+  returns floats, not strings.
+- **Combined checks**: `board_validate` runs DRC, mechanical, silk, GND-island,
+  sliver, keepout and duplicate-track checks; `sch_validate` runs ERC and
+  connectivity; `review_run` returns PASS/CONDITIONAL/FAIL.
+- **Manufacturing release**: `manufacturing_build` creates the package and a
+  zip; `manufacturing_verify` checks manifest/hash consistency and optional
+  CPL/BOM.
+- **Autoroute plan/compare**: `autoroute_plan` exports the DSN and settings
+  without running; `autoroute_compare` compares result manifests.
+- The full 139-tool profile remains the default; select `core` with
+  `KICAD_MCP_PROFILE=core`.
+
+## What's new in v0.9.9
+
+- **Freerouting 2.6.0 from Git**: `scripts/install_freerouting_from_git.ps1`
+  clones tag `v2.6.0` from `https://github.com/freerouting/freerouting`, builds
+  the executable JAR with the Gradle wrapper (`executableJar`), and installs it
+  under `%USERPROFILE%\.kicad-mcp\freerouting\freerouting-2.6.0.jar` with an
+  `install.json` record (tag, commit, SHA-256, Java home, build time).
+- **Managed JAR detection**: `check_autorouter` and `autoroute` prefer the
+  MCP-managed Git install, then the official KiCad plugin, then the legacy
+  `~/.kicad-mcp/freerouting.jar`; `FREEROUTING_JAR` / `FREEROUTING_JAVA` still
+  override. `check_autorouter` reports `install_source` (`git`, `managed`,
+  `kicad-plugin`, `override`) and the Git install metadata.
+- **Managed Temurin JDK**: the MCP also detects JDKs under
+  `%USERPROFILE%\.kicad-mcp\jdk` and `<repo>/tools/jdk*`, ranked by full version,
+  so Temurin 25.0.5.1+2 or newer is preferred over older JDK 25 installs.
+  `check_autorouter` reports `java_version` and `java_security_ok`.
+- **Project-aware autorouting**: `autoroute(use_project_rules=True)` passes the
+  DSN plus `.kicad_pcb` / `.kicad_pro` / `.kicad_dru` to Freerouting, so zone
+  clearances/min thickness, copper-to-edge and hole clearances, minimum track
+  width and KiCad custom rules are honoured (the DSN alone carries only
+  net-class clearances).
+- **Routing tuning**: `ignore_net_classes` (e.g. GND handled by zones),
+  `priority_net_classes` (USB/analog first), `plane_as_priority` /
+  `plane_share_gap_um`, `via_costs` / `plane_via_costs` / `plane_nets`,
+  `optimizer_patience` (`balanced`/`patient`/`exhaustive`),
+  `optimizer_max_passes`, `optimizer_improvement_threshold`,
+  `optimizer_via_nudge`, `stagnation_pass_limit`, `max_threads`, `seed`.
+- **Routing result manifest**: Freerouting runs with
+  `--router.result_json=<ses>.result.json`; `autoroute` returns the path,
+  `routing_result` and a compact `routing_summary` (final state, score,
+  incomplete connections, clearance violations, traces/vias/length).
+- **Post-route refill**: `refill=True` (default) refills copper zones after the
+  SES import; run `run_drc` afterwards.
+- **Java safety mitigation**: `autoroute` passes
+  `-XX:-UseBASE64Intrinsics` to the JVM, mitigating the OpenJDK Base64
+  intrinsics advisory (CVE-2026-114938); the managed JDK is Temurin 25.0.5.1+2
+  or newer.
+- The v0.9.8 routing-diagnostics and edit-safety work is unchanged below.
 
 ## What's new in v0.9.8
 
@@ -25,8 +144,7 @@ LCSC-first sourcing, and edit-safety hardening (139 tools).
   exact gaps; the server instructions now document the wiring rules
   (T-junctions don't auto-connect, same-net crossings don't connect,
   label anchors must coincide with wire endpoints).
-- **`explain_unconnected(ref, pad)`**: why a PCB pad is unconnected —
-  nearest same-net copper, obstacles within 2 mm, suggested route start.
+- **`explain_unconnected(ref, pad)`**: why a PCB pad is unconnected ??  nearest same-net copper, obstacles within 2 mm, suggested route start.
 - **`check_keepout_violations`** + automatic post-autoroute keepout check:
   detects tracks/vias inside rule-area zones with fix suggestions
   (shrink zone / delete tracks / remove keepout).
@@ -43,7 +161,7 @@ LCSC-first sourcing, and edit-safety hardening (139 tools).
 - **Server-side skill auto-loading**: the MCP server declares `instructions`
   that tell every connecting agent to load the PCB engineering skills
   (`general-pcb-design` first, then the stage-specific review skills and
-  `drone-pcb-design`) automatically — no per-session manual loading.
+  `drone-pcb-design`) automatically ??no per-session manual loading.
 - **LCSC-first sourcing rule** in the server instructions: prefer LCSC-orderable
   parts and footprints matching the LCSC catalog package; verify stock/price with
   `search_lcsc` / `get_lcsc_part` / `check_orderable_pcb_bom`; fall back to
@@ -64,7 +182,7 @@ LCSC-first sourcing, and edit-safety hardening (139 tools).
   of silently doing nothing; `pcb_batch` failures surface a top-level `error`
   and `failed_operations`.
 - **Gerber/drill exports**: `profile="standard"` includes every inner copper
-  layer (`In1.Cu` …); exports return `stale_files` and a SHA-256 `manifest`;
+  layer (`In1.Cu` ??; exports return `stale_files` and a SHA-256 `manifest`;
   `export_drill` validates `map_format` (pdf/gerberx2/ps/dxf/svg).
 - **Schematic**: `move_wire_endpoint`/`set_wire` edit wire endpoints;
   `trace_schematic_pin` reports a pin's net and all connected pins;
@@ -75,8 +193,7 @@ LCSC-first sourcing, and edit-safety hardening (139 tools).
 
 ## What's new in v0.9.7
 
-- **PCB engineering skill suite**: six OpenCode skills under `skills/` —
-  `general-pcb-design` (foundational standard), `drone-pcb-design`, and four
+- **PCB engineering skill suite**: six OpenCode skills under `skills/` ??  `general-pcb-design` (foundational standard), `drone-pcb-design`, and four
   review skills (`pcb-schematic-review`, `pcb-placement-review`,
   `pcb-routing-review`, `pcb-manufacturing-review`). They document the
   read-only review workflow, severity scale, evidence labels, authorization
@@ -273,8 +390,11 @@ checks and manufacturing manifests.
   API server** on, and a PCB editor document open
 - For DigiKey search: an API credential file (see below). IC Mart and LCSC need
   no credentials.
-- For `autoroute`: Java 25+ (Temurin 25) and the official Freerouting 2.6.0
-  KiCad plugin, or `FREEROUTING_JAR` / `FREEROUTING_JAVA` overrides.
+- For `autoroute`: Temurin 25.0.5.1+2 or newer (managed under
+  `%USERPROFILE%\.kicad-mcp\jdk` or installed system-wide) and Freerouting
+  2.6.0. Install it from Git with `scripts/install_freerouting_from_git.ps1`
+  (preferred), or use the official KiCad Freerouting plugin /
+  `FREEROUTING_JAR` / `FREEROUTING_JAVA` overrides.
 
 ## Installation
 
@@ -310,7 +430,7 @@ as `autoroute` do not appear until it reconnects. `doctor` reports the
 registered tool count, the critical-tool check and the Freerouting JAR/Java
 detection.
 
-If you previously had a separate `parts` MCP entry, remove it — v0.8.1 replaces
+If you previously had a separate `parts` MCP entry, remove it ??v0.8.1 replaces
 it.
 
 ### Install as a tool
@@ -364,12 +484,12 @@ KiCad_MCP server remains responsible for KiCad operations.
 
 ```text
 skills/
-├── general-pcb-design/SKILL.md
-├── drone-pcb-design/SKILL.md
-├── pcb-schematic-review/SKILL.md
-├── pcb-placement-review/SKILL.md
-├── pcb-routing-review/SKILL.md
-└── pcb-manufacturing-review/SKILL.md
+?쒋?? general-pcb-design/SKILL.md
+?쒋?? drone-pcb-design/SKILL.md
+?쒋?? pcb-schematic-review/SKILL.md
+?쒋?? pcb-placement-review/SKILL.md
+?쒋?? pcb-routing-review/SKILL.md
+?붴?? pcb-manufacturing-review/SKILL.md
 ```
 
 ### Install the skills
@@ -458,7 +578,65 @@ DigiKey credentials are read from
 Override the path with `PARTS_MCP_DIGIKEY_CREDENTIALS`. The file must not be
 committed.
 
+## Core profile (recommended for agents)
+
+Set `KICAD_MCP_PROFILE=core` to expose a compact, capability-oriented surface
+(26 tools) instead of the full 139-tool legacy profile. The full profile remains
+available for compatibility.
+
+| Area | Tools |
+|---|---|
+| System | `system_info`, `system_capabilities` |
+| Project | `project_describe`, `project_diff` |
+| Board | `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `board_edit`, `board_validate`, `render_pcb` |
+| Schematic | `sch_describe`, `sch_component`, `sch_edit`, `sch_validate` |
+| Manufacturing | `manufacturing_build`, `manufacturing_verify`, `manufacturing_release` |
+| Autoroute | `autoroute_plan`, `autoroute_run`, `autoroute_compare` |
+| Power | `power_analyze` |
+| Parts | `parts_search`, `parts_bom` |
+| Review | `review_run`, `drc_fix_plan` |
+
+Resources: `kicad://project/{path}`, `kicad://board/{path}`,
+`kicad://schematic/{path}`, `kicad://netlist/{path}`, `kicad://stackup/{path}`,
+`kicad://drc/{path}`, `kicad://erc/{path}`, `kicad://manufacturing/{dir}`.
+
+Prompts: `review_board`, `release_board`, `autoroute_board`, `fix_drc`.
+
+Example configuration:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "kicad": {
+        "type": "local",
+        "command": ["C:\\MCP\\kicad\\.venv\\Scripts\\python.exe", "-m", "kicad_mcp"],
+        "environment": { "KICAD_MCP_PROFILE": "core" }
+      }
+    }
+  }
+}
+```
+
+`board_describe`/`project_describe` now return `position_mm` as floats.
+`board_validate` combines DRC, mechanical, silk, GND-island, sliver, keepout and
+duplicate-track checks; `sch_validate` combines ERC and connectivity;
+`review_run` returns PASS/CONDITIONAL/FAIL.
+
+## Profile policy
+
+- **core** (`KICAD_MCP_PROFILE=core`, default): 26 capability tools, 8 resources,
+  4 prompts. New work should use this surface.
+- **full** (`KICAD_MCP_PROFILE=full`, legacy): 139 tools retained for
+  compatibility. It receives no new tools; duplicate/legacy names remain until a
+  major-version removal, and are documented as legacy.
+- Both profiles share the same service/adapters layer, cache and revision
+  semantics.
+
 ## Tools (139)
+
+Legacy full profile (`KICAD_MCP_PROFILE=full`); the core profile above is the
+recommended default.
 
 | Category | Tools |
 |---|---|
@@ -526,9 +704,10 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 85 unit tests (core + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard)
+uv run --with pytest pytest -q            # 118 unit tests (core profile + contracts + EN4 golden + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_EN4_DIR to include the EN4 golden tests
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
 python tests/stdio_test.py                # MCP stdio handshake, tools/list (139), sample calls
+python scripts/ci_check.py                # CI subset: compile, release metadata, skills, encoding/metrics
 python tests/smoke_live_parts.py          # live read-only DigiKey/IC Mart smoke test
 ```
 
@@ -546,7 +725,7 @@ requires the credential file above.
   staging copy.
 - **`trim_track`**: `from_mm` names the endpoint to move and `to_mm` the new
   position; the other endpoint is kept. Pass `keep_mm` to state explicitly which
-  endpoint must stay fixed — safer when both ends are near the requested point.
+  endpoint must stay fixed ??safer when both ends are near the requested point.
   The call fails when `from_mm` is not within 0.25 mm of an endpoint or when the
   result would be shorter than 0.01 mm. `set_track` sets both endpoints
   explicitly.
@@ -557,7 +736,7 @@ requires the credential file above.
   `none`, `tht_thermal`, `inherited`. Any other value is rejected (it is not
   silently ignored).
 - **Gerber profiles**: `export_gerbers(profile="standard")` emits F.Cu, every
-  inner copper layer (`In1.Cu` …), B.Cu, silkscreen, mask, paste and Edge.Cuts.
+  inner copper layer (`In1.Cu` ??, B.Cu, silkscreen, mask, paste and Edge.Cuts.
   The response includes `files`, `stale_files` (present in the output dir but not
   regenerated) and a SHA-256 `manifest`. `export_drill(generate_map=True)`
   accepts `map_format` of `pdf`, `gerberx2`, `ps`, `dxf` or `svg`.
@@ -586,6 +765,9 @@ requires the credential file above.
 
 | Version | Change |
 |---|---|
+| 0.9.11 | Core profile Phase 2/P1/P2/P3/P4: `RevisionCache` (board/netlist/DRC/ERC by SHA + project/rules/kicad-cli revision), `project_diff`, `parts_search`/`parts_bom`, `power_analyze` (IPC-2221 width/voltage drop), `drc_fix_plan`, `kicad://stackup` resource; pcbnew bundle (islands/duplicates/mechanical/silk in one board load), `manufacturing_release` (build+verify+zip), `review_run` JSON/Markdown report artifacts; domain/services/adapters layer (`domain/models.py`, `services/*`, `adapters/metrics.py`), JSONL metrics + cache hit rate + slowest tools/services, contract tests + EN4 golden fixture, `scripts/ci_check.py` + GitHub Actions CI, legacy helper cleanup; full→core migration guide + `kicad://capabilities`, package release script, manual KiCad CI; core surface 26 tools / 8 resources / 4 prompts; full 139-tool profile retained as legacy |
+| 0.9.10 | Core MCP profile (`KICAD_MCP_PROFILE=core`): 18 capability tools (`system_info`, `system_capabilities`, `project_describe`, `board_describe`/`board_footprint`/`board_net`/`board_edit`/`board_validate`, `sch_describe`/`sch_component`/`sch_edit`/`sch_validate`, `manufacturing_build`/`manufacturing_verify`, `autoroute_plan`/`autoroute_run`/`autoroute_compare`, `review_run`), board/schematic/netlist/DRC/ERC/manifest resources, review/release/autoroute/fix_drc prompts; float `position_mm` schema fix; combined validation and release build/verify |
+| 0.9.9 | Git-based Freerouting 2.6.0 installer (`scripts/install_freerouting_from_git.ps1`: clone tag v2.6.0, Gradle `executableJar`, install under `%USERPROFILE%\.kicad-mcp\freerouting` with `install.json` metadata); managed JAR + managed Temurin JDK detection (25.0.5.1+2 preferred, version-sorted); `check_autorouter` reports `install_source`, Git metadata, `java_version`/`java_security_ok`; project-aware autoroute (`use_project_rules` passes DSN + `.kicad_pcb`/`.kicad_pro`/`.kicad_dru`); tuning (`ignore_net_classes`, `priority_net_classes`, `plane_as_priority`, `via_costs`, `optimizer_patience`/`max_passes`, `stagnation_pass_limit`, `max_threads`, `seed`); `routing_result`/`routing_summary` from `--router.result_json`; post-route `refill`; `-XX:-UseBASE64Intrinsics` (CVE-2026-114938 mitigation) |
 | 0.9.8 | Routing diagnostics suite (validate_routing, find_near_miss, explain_unconnected, check_keepout_violations, predict_width_impact, suggest_stitching_vias, copper_sliver_locations), bulk placement, backup management, extended sch_batch ops, skill auto-loading, LCSC-first sourcing, and edit-safety hardening (strict net resolution, `trim_track` `keep_mm` + `set_track`, footprint `layer` flip, `move_board_text`/`delete_board_text`, project-aware staging, zone-mode validation + batch errors, dynamic Gerber inner layers + manifest/stale files, drill `map_format` validation, `move_wire_endpoint`/`set_wire`, `trace_schematic_pin`, `netlist_diff`, 3D model path resolution) |
 | 0.9.7 | PCB engineering skill suite (6 OpenCode skills), `scripts/install_skills.ps1`, `scripts/validate_skills.py`, `docs/SKILLS.md`; no server tool changes |
 | 0.9.6 | Board-query/bulk-edit tools, LCSC catalog/package/stock filters, schematic pin positions + `sch_batch`, CPL THT detection from pads, `check_autorouter` (Freerouting 2.6.0+/Java 25+ with manual install guide), `autoroute` refuses older JARs; DeviceMart removed |

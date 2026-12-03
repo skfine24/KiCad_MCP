@@ -132,17 +132,16 @@ Do not assume a generic FC layout is correct for every airframe.
 
 ## KiCad_MCP tool guidance
 Use documented, currently registered tools only:
-- Inspection: `get_board_info`, `get_board_footprint_info`, `get_pad_info`, `list_tracks`, `read_schematic`, `export_netlist`, `list_nets`, `trace_net`.
-- Validation: `run_erc`, `run_drc`, `mechanical_check`, `check_courtyard`, `check_component_overlaps`, `check_silk_overlaps`, `board_edge_clearance`.
-- Manufacturing: `manufacturing_profile`, `verify_manufacturing_output`, `verify_cpl`.
+- Inspection: `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `sch_describe`, `sch_component`.
+- Validation: `board_validate`, `sch_validate`, `drc_fix_plan`, `power_analyze`.
+- Manufacturing: `manufacturing_build`, `manufacturing_verify`.
 
 Do not infer physical vibration, magnetic interference, thermal performance, or flight safety from PCB geometry alone. Mark these as requiring physical measurement or system testing.
 
-Argument notes: `run_drc(pcb_path=..., schematic_parity=True, include_items=True)`,
-`check_component_overlaps(pcb_path=..., min_gap_mm=...)`,
-`board_edge_clearance(pcb_path=..., min_mm=...)`,
-`manufacturing_profile(pcb_path=..., schematic_path=..., output_dir=..., profile=...)`.
-`manufacturing_profile` and `export_dsn` write files and require authorization.
+Argument notes: `board_validate(pcb_path=..., schematic_path=..., include_items=True)`,
+`board_validate(pcb_path=..., min_edge_clearance_mm=...)`,
+`manufacturing_build(pcb_path=..., schematic_path=..., output_dir=..., profile=...)`.
+`manufacturing_build` and `autoroute_run` write files and require authorization.
 
 ## Report additions
 Include:

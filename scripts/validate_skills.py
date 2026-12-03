@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = ROOT / "skills"
 SERVER = ROOT / "src" / "kicad_mcp" / "server.py"
+CORE_SERVER = ROOT / "src" / "kicad_mcp" / "core_server.py"
 INSTALLER = ROOT / "scripts" / "install_skills.ps1"
 
 SKILL_IDS = [
@@ -45,6 +46,32 @@ NON_TOOL_TOKENS = {
     "expected_revision",
     "include_items",
     "include_tht",
+    "include_footprints",
+    "include_unconnected",
+    "footprint_limit",
+    "track_limit",
+    "gnd_net",
+    "include_step",
+    "include_pdf",
+    "include_bom",
+    "include_cpl",
+    "refill_first",
+    "requirements",
+    "default_copper_oz",
+    "default_temp_rise_c",
+    "result_json_paths",
+    "site",
+    "limit",
+    "action",
+    "path",
+    "old_pcb_path",
+    "new_pcb_path",
+    "old_schematic_path",
+    "new_schematic_path",
+    "output_png",
+    "width",
+    "height",
+    "offset",
     "kicad_pcb",
     "kicad_pro",
     "kicad_sch",
@@ -100,9 +127,9 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return data
 
 
-def registered_tools() -> set[str]:
-    """Extract @mcp.tool function names from server.py without importing it."""
-    tree = ast.parse(SERVER.read_text(encoding="utf-8"))
+def registered_tools(path: Path = SERVER) -> set[str]:
+    """Extract @mcp.tool function names from a server module without importing it."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     names: set[str] = set()
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -114,10 +141,12 @@ def registered_tools() -> set[str]:
 
 def main() -> int:
     errors: list[str] = []
-    tools = registered_tools()
+    full_tools = registered_tools(SERVER)
+    core_tools = registered_tools(CORE_SERVER) if CORE_SERVER.is_file() else set()
+    tools = full_tools | core_tools
 
-    if len(tools) != 139:
-        errors.append(f"expected 139 registered tools, found {len(tools)}")
+    if len(full_tools) != 139:
+        errors.append(f"expected 139 full-profile tools, found {len(full_tools)}")
 
     for skill_id in SKILL_IDS:
         path = SKILLS_DIR / skill_id / "SKILL.md"
@@ -162,8 +191,8 @@ def main() -> int:
         return 1
 
     print(
-        f"OK: {len(SKILL_IDS)} skills, {len(tools)} registered tools, "
-        "all frontmatter and tool references valid"
+        f"OK: {len(SKILL_IDS)} skills, {len(full_tools)} full tools + "
+        f"{len(core_tools)} core tools, all frontmatter and tool references valid"
     )
     return 0
 

@@ -1,3 +1,622 @@
+# 2026-12-03: KiCad MCP v0.9.11 P5 (release-candidate validation, trim fix, artifact cleanup)
+
+## Summary
+
+- `src/kicad_mcp/pcb_edit.py`: `trim_track` now flattens the single-operation
+  result into both `result` and the top level, so callers that expect
+  `trimmed`/`uuid`/`moved_end` no longer raise `KeyError`. The batch response
+  keeps the full `operations` list for compatibility.
+- `tests/test_edit_safety.py`: asserts both `result["trimmed"]` and the
+  flattened top-level `trimmed` are true.
+- `tests/test_en4_golden.py`: the EN4 board directory now comes from
+  `KICAD_EN4_DIR`; the golden tests skip when it is unset, so no machine-local
+  path is committed. `README.md` documents the variable.
+- Manual KiCad CI (`scripts/ci_kicad_check.py`): integration suite now passes
+  **19/19** (previously 18/19 due to `delete_trim` `KeyError: 'trimmed'`),
+  followed by core-contract and EN4-golden tests (8 passed).
+- `dist/`/`build/` cleanup: removed stale build output and attempted removal of
+  the old `kicad_mcp-0.9.6` wheel; `package_release.py` regenerated the 0.9.11
+  wheel/sdist and `SHA256SUMS.txt`.
+
+## Files Changed
+
+- `src/kicad_mcp/pcb_edit.py`
+- `tests/test_edit_safety.py`
+- `tests/test_en4_golden.py`
+- `README.md`
+- `log.md`
+- `dist/` (regenerated artifacts)
+
+## Reason
+
+P5 of the approved roadmap: validate the release candidate against real KiCad,
+fix any regression found by that validation, and clean stale artifacts.
+
+## Root Cause
+
+`trim_track` delegated to `pcb_batch`, which returns operation details only
+under `result.operations[0].result`. The integration test expected the
+trim-specific fields (`trimmed`, `uuid`, `moved_end`, ...) at the top level, so
+the batch wrapper produced `KeyError: 'trimmed'`.
+
+## Validation
+
+- `scripts/ci_kicad_check.py`: `19/19 passed`, core contract + EN4 golden
+  `8 passed`.
+- `pytest tests`: **118 passed** with `KICAD_EN4_DIR` set; **116 passed,
+  2 skipped** without it.
+- `scripts/ci_check.py`: CI checks passed.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `package_release.py`: 0.9.11 wheel/sdist built, version verified,
+  `SHA256SUMS.txt` written.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP v0.9.11 P4 (migration map, packaging, KiCad CI)
+
+## Summary
+
+- `src/kicad_mcp/legacy.py` (new): `CORE_TOOLS` (26) and
+  `LEGACY_TOOL_MAP` mapping full-profile tools to core equivalents, plus
+  `core_equivalent()`.
+- `src/kicad_mcp/server.py`: `kicad://capabilities` resource returns the full
+  profile count, core profile name, core tools and legacy map;
+  `get_board_footprint_info`/`get_pad_info` now call `services.board`.
+- `docs/MIGRATION.md` (new): full→core tool mapping, recommended workflow,
+  deprecation policy.
+- `scripts/package_release.py` (new): builds wheel/sdist with `build`, verifies
+  the wheel version against `__version__`, writes `dist/SHA256SUMS.txt`.
+- `pyproject.toml`: added `build>=1.2` to dev dependencies.
+- `.github/workflows/ci.yml`: added package build/verify step.
+- `scripts/ci_kicad_check.py` (new) + `.github/workflows/kicad-ci.yml` (manual):
+  installs KiCad and runs integration, core-contract and EN4-golden checks.
+- `tests/test_legacy_map.py` (new): core-tool registry match, map key/value
+  validation and lookup.
+
+## Files Changed
+
+- `src/kicad_mcp/legacy.py` (new)
+- `src/kicad_mcp/server.py`
+- `docs/MIGRATION.md` (new)
+- `scripts/package_release.py` (new)
+- `scripts/ci_kicad_check.py` (new)
+- `.github/workflows/ci.yml`
+- `.github/workflows/kicad-ci.yml` (new)
+- `pyproject.toml`
+- `tests/test_legacy_map.py` (new)
+- `README.md`
+- `log.md`
+
+## Reason
+
+P4 of the approved roadmap: complete the full→core migration story, add
+release packaging verification, and expand CI to a KiCad-capable manual job.
+
+## Validation
+
+- `pytest tests`: **118 passed**.
+- `scripts/ci_check.py`: CI checks passed.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `tests/test_legacy_map.py`: 4 passed; core registry matches `CORE_TOOLS`,
+  map keys are full tools and values are core tools or `None`.
+- `package_release.py` is exercised in CI after `pip install -e ".[dev]"`.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP v0.9.11 P3 (cleanup, profile policy, CI, metrics expansion)
+
+## Summary
+
+- `src/kicad_mcp/core_server.py`: removed 14 legacy helper functions
+  (`_revision`, `_sidecar_revision`, `_kicad_version`, `_cached_*`,
+  `_board_summary`, `_unconnected_report`, `_netlist_for`, `_board_validate`,
+  `_sch_validate`, `_review_markdown`, `_fix_suggestion`) and unused imports;
+  core tools now call the service layer only.
+- `src/kicad_mcp/adapters/metrics.py`: added cache hit rate and slowest
+  tools/services to `summary()`; heavy core tools are wrapped with `@track`
+  (`board_validate`, `sch_validate`, `manufacturing_build/verify/release`,
+  `autoroute_plan/run`, `power_analyze`, `project_diff`, `review_run`).
+- Profile policy documented in `README.md`: core is the default (26 tools); the
+  full 139-tool profile is legacy and receives no new tools.
+- `scripts/ci_check.py` (new) + `.github/workflows/ci.yml` (new): CI runs
+  compile, release metadata, skill validation, encoding and metrics tests on a
+  Windows runner without requiring KiCad.
+- `tests/test_metrics.py` (new): metrics hit rate, tool timing and slowest list.
+
+## Files Changed
+
+- `src/kicad_mcp/core_server.py`
+- `src/kicad_mcp/adapters/metrics.py`
+- `scripts/ci_check.py` (new)
+- `.github/workflows/ci.yml` (new)
+- `tests/test_metrics.py` (new)
+- `README.md`
+- `log.md`
+
+## Reason
+
+P3 of the approved roadmap: remove dead code, formalize the core/full profile
+policy, add CI/release checks, and make metrics actionable (hit rate, slowest
+operations).
+
+## Validation
+
+- `pytest tests`: **114 passed**.
+- `scripts/ci_check.py`: CI checks passed (compile, `check_release`,
+  `validate_skills`, 8 metadata/encoding/metrics tests).
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- Live core: 26 tools / 8 resources / 4 prompts; `system_info.metrics` now
+  includes `cache_hit_rate` and `slowest_tools`/`slowest_services`.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP v0.9.11 P2 (service layer + contract tests + metrics)
+
+## Summary
+
+- `src/kicad_mcp/domain/models.py` (new): `Revision`, `BoardSummary`,
+  `PowerRequirement`, `PowerResult`, `ReviewReport`.
+- `src/kicad_mcp/services/` (new/extended):
+  - `board.py`: cached board summary, unconnected classification, footprint,
+    net, tracks.
+  - `schematic.py`: netlist cache, ERC cache, describe, component, validate.
+  - `validation.py`: DRC cache, bundled board validation, ERC/connectivity,
+    DRC fix plan.
+  - `manufacturing.py`: build, verify, release (build+verify+zip).
+  - `review.py`: combined review and JSON/Markdown report artifacts.
+  - `parts.py`: unified vendor search and BOM actions.
+  - `autoroute.py`: plan, run, compare.
+  - `project.py`: project description.
+- `src/kicad_mcp/core_server.py`: core tools are now thin wrappers over the
+  service layer; shared `DEFAULT_CACHE`; `system_info` reports `metrics`.
+- `src/kicad_mcp/adapters/metrics.py` (new): JSONL metrics for cache hit/miss,
+  pcbnew bundle and service timings; `system_info.metrics` returns counts and
+  avg/max times for tools and services.
+- `tests/test_core_contract.py` (new): core response schema contracts.
+- `tests/fixtures/en4_summary.json` + `tests/test_en4_golden.py` (new): EN4
+  board summary and validation golden values (skipped when the board is not
+  available).
+- `README.md`: P2 notes, 26-tool core surface, 113 tests, legacy full-profile
+  note; `src/kicad_mcp/server.py` instructions mark the full profile as legacy.
+
+## Files Changed
+
+- `src/kicad_mcp/domain/models.py` (new)
+- `src/kicad_mcp/domain/__init__.py` (new)
+- `src/kicad_mcp/services/board.py`, `schematic.py`, `validation.py`,
+  `manufacturing.py`, `review.py`, `parts.py`, `autoroute.py`, `project.py`
+- `src/kicad_mcp/adapters/metrics.py` (new)
+- `src/kicad_mcp/adapters/cache.py`, `pcbnew_bundle.py`
+- `src/kicad_mcp/core_server.py`
+- `src/kicad_mcp/server.py`
+- `tests/test_core_contract.py` (new)
+- `tests/fixtures/en4_summary.json` (new)
+- `tests/test_en4_golden.py` (new)
+- `README.md`
+- `log.md`
+
+## Reason
+
+P2 of the approved roadmap: separate domain/services/adapters, add schema and
+EN4 regression contracts, add observability, and formalize the core/full
+profile split.
+
+## Validation
+
+- `pytest tests`: **113 passed**.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- EN4 service smoke:
+  - `board_describe` -> SHA `f0ed149f…`, 138 footprints, 51 unconnected.
+  - `board_validate` -> 2.6 s, DRC 0/2, 6 isolated GND groups.
+  - `sch_validate` -> ERC 0/96.
+  - `manufacturing_verify` on the temp release -> ok, 0 missing/mismatched.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP v0.9.11 P1 (pcbnew bundle + manufacturing release + review reports)
+
+## Summary
+
+- `src/kicad_mcp/adapters/pcbnew_bundle.py` (new): runs the islands, duplicate
+  track, mechanical and silk checks in **one pcbnew process/board load** by
+  caching the loaded board and executing the existing check scripts against it.
+  `board_validate` now uses the bundle and derives copper slivers from the
+  cached DRC result instead of running DRC a second time. Measured on EN4:
+  ~20 s -> ~2.6-2.9 s after the DRC cache is warm.
+- `src/kicad_mcp/core_server.py`:
+  - `board_validate` uses `pcbnew_bundle.run_bundle`; returns the same
+    mechanical/silk/island/duplicate shapes plus summaries.
+  - `manufacturing_release`: build + verify + zip + manifest consistency in one
+    call (PASS/FAIL with build and verification details).
+  - `review_run(report_dir=...)`: writes JSON and Markdown report artifacts
+    with status and board/schematic/manufacturing summaries.
+  - Core surface is now 26 tools / 8 resources / 4 prompts.
+- `tests/test_core_profile.py`: manufacturing release and review report tests
+  (17 core tests; full suite 105).
+- `README.md`, `docs/SKILLS.md`, installed `kicad` skill updated.
+
+## Files Changed
+
+- `src/kicad_mcp/adapters/pcbnew_bundle.py` (new)
+- `src/kicad_mcp/core_server.py`
+- `tests/test_core_profile.py`
+- `README.md`
+- `docs/SKILLS.md`
+- `~/.config/opencode/skills/kicad/SKILL.md` (outside Git)
+- `log.md`
+
+## Reason
+
+P1 of the approved core-profile roadmap: reduce repeated pcbnew loads, make the
+manufacturing release a single verified operation, and produce a durable review
+report artifact.
+
+## Validation
+
+- pcbnew bundle on EN4: islands/duplicates/mechanical/silk all OK in ~2.3 s.
+- `board_validate` on EN4: ~2.6-2.9 s with a warm DRC cache (previously ~20 s).
+- `pytest tests`: **105 passed**.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP v0.9.11 P0 (core skill migration + cache correctness)
+
+## Summary
+
+- Migrated the six repository skills, the installed `kicad` skill and
+  `docs/SKILLS.md` to core-profile tool names (`board_describe`,
+  `board_footprint`, `board_net`, `board_tracks`, `board_validate`,
+  `sch_describe`, `sch_component`, `sch_validate`, `board_edit`, `sch_edit`,
+  `manufacturing_build`, `manufacturing_verify`, `parts_bom`, `autoroute_run`,
+  etc.).
+- `scripts/validate_skills.py` now validates skill references against the union
+  of the full 139-tool server and the core 25-tool server, while still checking
+  the full tool count (139).
+- Added core tools `board_tracks` (net/layer/bbox + pagination) and
+  `render_pcb`; core surface is now 25 tools / 8 resources / 4 prompts.
+- Cache correctness:
+  - DRC cache key now includes `.kicad_pro` SHA, `.kicad_dru` SHA,
+    kicad-cli version, schematic revision and parameters.
+  - ERC and netlist cache keys include the kicad-cli version.
+- Ran `install_skills.ps1 -Mode Update -Force`: 6 skills updated, 6/6 verified,
+  `kicad` untouched.
+
+## Files Changed
+
+- `skills/*/SKILL.md` (6)
+- `~/.config/opencode/skills/kicad/SKILL.md` (outside Git)
+- `docs/SKILLS.md`
+- `scripts/validate_skills.py`
+- `src/kicad_mcp/core_server.py`
+- `tests/test_core_profile.py`
+- `README.md`
+- `log.md`
+
+## Reason
+
+P0 of the approved core-profile roadmap: make skill workflows work against the
+live core profile and prevent stale DRC/ERC cache results after project-rule or
+KiCad-version changes.
+
+## Validation
+
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 25 core tools`.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `pytest tests`: **103 passed**.
+- Installer: 6 updated, 6/6 verified, `kicad` untouched.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP server v0.9.11 (core profile Phase 2)
+
+## Summary
+
+- `src/kicad_mcp/adapters/cache.py` (new): `RevisionCache` — JSON cache keyed by
+  kind, file SHA-256 and parameters, with stats/clear. Board, netlist, DRC and
+  ERC results are cached; a revision change invalidates the key.
+- `src/kicad_mcp/services/diff.py` (new): `diff_projects` compares two PCB
+  revisions (stats, geometry, netclasses, nets, footprints) and optional
+  schematic netlists.
+- `src/kicad_mcp/services/power.py` (new): IPC-2221 `required_width_mm` and
+  `analyze_power` for width/voltage-drop checks. Copper weight comes from the
+  stackup when present, otherwise reported as an assumption.
+- `src/kicad_mcp/core_server.py`:
+  - Added `project_diff`, `parts_search`, `parts_bom`, `power_analyze`,
+    `drc_fix_plan` (23 tools total).
+  - Added `kicad://stackup/{path}` resource (8 templates).
+  - `board_describe`/`project_describe`/`board_net`/`board_validate`/
+    `sch_validate` use the revision cache.
+  - `system_info` reports cache stats; `system_capabilities` lists 23 tools.
+- `src/kicad_mcp/__init__.py`: version 0.9.10 -> 0.9.11.
+- `tests/test_core_profile.py`: project diff, power analysis, revision cache,
+  BOM validation tests (14 tests; full suite 102).
+- `README.md`: v0.9.11 notes, core profile table, version history, test count.
+
+## Files Changed
+
+- `src/kicad_mcp/adapters/cache.py` (new)
+- `src/kicad_mcp/adapters/__init__.py` (new)
+- `src/kicad_mcp/services/diff.py` (new)
+- `src/kicad_mcp/services/power.py` (new)
+- `src/kicad_mcp/services/__init__.py` (new)
+- `src/kicad_mcp/core_server.py`
+- `src/kicad_mcp/__init__.py`
+- `tests/test_core_profile.py`
+- `README.md`
+- `log.md`
+
+## Reason
+
+The user approved Phase 2 of the ideal architecture: add revision caching,
+project diff, parts/BOM access, power analysis and a DRC fix plan, and begin
+separating services/adapters from the MCP tool layer.
+
+## Root Cause / Analysis
+
+- Repeated `board_validate`/`sch_validate` runs reloaded the board and re-ran
+  DRC/ERC even when the file revision had not changed.
+- There was no structured way to compare revisions, search parts from the core
+  profile, or translate DRC findings into a fix plan.
+- Power capacity could not be evaluated without stackup/current data; the new
+  tool makes the assumption explicit instead of guessing.
+
+## Validation
+
+- `pytest tests`: **102 passed** (14 core-profile tests).
+- `scripts/check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `scripts/validate_skills.py`: OK.
+- EN4 power analysis (1 oz assumption, 10 C rise):
+  - VBAT 4 A: min width 0.540 mm vs required 2.033 mm -> **FAIL**;
+    estimated drop 762.6 mV.
+  - +3V3 0.5 A: min 0.225 mm vs 0.116 mm -> PASS.
+  - VBUS 0.5 A: min 0.15 mm vs 0.116 mm -> PASS.
+  - M1B 1 A: min 0.5 mm vs 0.300 mm -> PASS.
+- EN4 `drc_fix_plan`: copper sliver 2, silk-over-pad 8, isolated GND 6,
+  duplicate track 1, edge clearance 29, with suggested next tools.
+- Core registry: 23 tools, 8 resource templates, 4 prompts.
+- Not committed or pushed to Git.
+
+# 2026-12-03: KiCad MCP server v0.9.10 (core capability profile)
+
+## Summary
+
+- `src/kicad_mcp/core_server.py` (new): compact 18-tool MCP profile.
+  - System: `system_info`, `system_capabilities`
+  - Project: `project_describe`
+  - Board: `board_describe`, `board_footprint`, `board_net`, `board_edit`,
+    `board_validate`
+  - Schematic: `sch_describe`, `sch_component`, `sch_edit`, `sch_validate`
+  - Manufacturing: `manufacturing_build`, `manufacturing_verify`
+  - Autoroute: `autoroute_plan`, `autoroute_run`, `autoroute_compare`
+  - Review: `review_run`
+  - Resources: project/board/schematic/netlist/DRC/ERC/manufacturing manifest
+  - Prompts: `review_board`, `release_board`, `autoroute_board`, `fix_drc`
+- `src/kicad_mcp/__main__.py`: selects `core_server` when
+  `KICAD_MCP_PROFILE=core`; the full 139-tool `server` remains the default.
+- `src/kicad_mcp/board_parser.py`: footprint `position_mm` now returns floats
+  instead of strings (fixes the 138-string schema issue in `get_board_info`).
+- `src/kicad_mcp/__init__.py`: version 0.9.9 -> 0.9.10.
+- `tests/test_core_profile.py` (new): registry counts, float positions,
+  project/board/footprint/schematic descriptions, net summary, autoroute
+  compare, manufacturing verify, autoroute plan, edit dry-runs.
+- `README.md`: v0.9.10 notes, core-profile usage, version history, test count.
+
+## Files Changed
+
+- `src/kicad_mcp/core_server.py` (new)
+- `src/kicad_mcp/__main__.py`
+- `src/kicad_mcp/board_parser.py`
+- `src/kicad_mcp/__init__.py`
+- `tests/test_core_profile.py` (new)
+- `README.md`
+- `log.md`
+
+## Reason
+
+The user approved the ideal architecture: a compact capability-oriented MCP
+surface with resources and workflow prompts instead of a flat 139-tool list.
+The core profile reduces agent tool-selection ambiguity and response size while
+preserving the full legacy profile for compatibility.
+
+## Root Cause
+
+- The previous surface was 139 flat tools with overlapping queries
+  (`get_board_info`, `get_board_footprint_info`, `get_pad_info`,
+  `get_footprint_bbox`) and no workflow tools.
+- `get_board_info` returned footprint positions as strings for all 138
+  footprints, forcing callers to coerce types.
+- Validation and manufacturing workflows required many separate calls and
+  manual composition.
+
+## Validation
+
+- Core smoke tests on EN4:
+  - `board_describe` footprint `position_mm` -> floats (`[1.0, 7.5]`).
+  - `project_describe` -> PCB/SCH SHA `f0ed149f...` / `5e22ae45...`.
+  - `board_footprint("J7")` -> pads 1 +5V, 2 GND, 3 CAM_TX, 4 CAM_RX.
+  - `sch_describe` -> 139 components, 293 wires, 389 labels.
+  - `board_validate` -> DRC 0 errors / 2 warnings / 0 unconnected, 6 isolated
+    GND groups, 2 copper slivers, 8 silk-over-pad.
+  - `sch_validate` -> ERC 0 errors / 96 warnings, connectivity unconnected 0.
+  - `autoroute_plan` -> DSN + `.kicad_pcb` + `.kicad_pro` design inputs.
+  - `manufacturing_verify` -> correctly reports the stale manifest/zip state.
+- `pytest tests`: **98 passed**.
+- `scripts/check_release.py`: `OK: version 0.9.10, 139 tools`.
+- `scripts/validate_skills.py`: OK (139 tools).
+- Core profile registry: 18 tools, 7 resource templates, 4 prompts.
+- Not committed or pushed to Git.
+
+# 2026-12-02: KiCad MCP server v0.9.9 (Git-based Freerouting 2.6.0 install)
+
+## Summary
+
+- `scripts/install_freerouting_from_git.ps1` (new): clones tag `v2.6.0` from
+  `https://github.com/freerouting/freerouting`, builds the executable JAR with
+  the Gradle wrapper (`executableJar`), and installs it to
+  `%USERPROFILE%\.kicad-mcp\freerouting\freerouting-2.6.0.jar` with an
+  `install.json` record (tag, commit, repository, SHA-256, Java home/version,
+  build time). Auto-detects JDK 25+; no Gradle install required (wrapper).
+- `src/kicad_mcp/autoroute.py`:
+  - `find_freerouting_jar()` now prefers the MCP-managed Git install
+    (`~/.kicad-mcp/freerouting/freerouting-*.jar`), then the official KiCad
+    plugin, then the legacy `~/.kicad-mcp/freerouting.jar`.
+  - `install_metadata()` reads `install.json` (UTF-8 with/without BOM).
+  - `check_autorouter()` reports `install_source` (`git`, `managed`,
+    `kicad-plugin`, `override`), the Git metadata, and `jvm_safety_args`.
+  - `autoroute()` passes `-XX:-UseBASE64Intrinsics` to the JVM, mitigating the
+    OpenJDK Base64 intrinsics advisory (CVE-2026-114938), and returns
+    `jar_install` / `jvm_safety_args`.
+  - `INSTALL_GUIDE` now points at the Git installer first.
+- `src/kicad_mcp/server.py`: `check_autorouter` / `autoroute` docstrings updated
+  for the managed Git install, `install_source`, and the JVM safety flag.
+- `src/kicad_mcp/__init__.py`: version 0.9.8 -> 0.9.9.
+- `tests/test_autoroute.py`: managed-JAR discovery, `install.json` metadata, and
+  the new JVM flag in the command (2 new tests; 10 total).
+- `README.md`: v0.9.9 release notes, install prerequisites, version history,
+  unit-test count (87).
+- Installed OpenCode skill `~/.config/opencode/skills/kicad/SKILL.md`: Freerouting
+  section now documents the Git installer and `install_source` values.
+
+## Files Changed
+
+- `scripts/install_freerouting_from_git.ps1` (new)
+- `src/kicad_mcp/autoroute.py`
+- `src/kicad_mcp/server.py`
+- `src/kicad_mcp/__init__.py`
+- `tests/test_autoroute.py`
+- `README.md`
+- `log.md`
+- `~/.config/opencode/skills/kicad/SKILL.md` (outside the Git repository)
+
+## Reason
+
+The user requested Freerouting 2.6.0 applied to KiCad_MCP, preferably installed
+from the official Git repository, and approved version 0.9.9 without registering
+it in Git yet. The previous detection only used the KiCad PCM plugin JAR or a
+manually downloaded file, so a reproducible source build and managed install
+path were added.
+
+## Root Cause
+
+- Freerouting was not managed by the MCP: the JAR had to be downloaded or
+  installed through the KiCad plugin, and there was no record of its source
+  revision.
+- The local PATH `java` is Java 8; the MCP already searched Program Files for
+  Java 25+, but the install script needed the same auto-detection.
+- The installed JDK (Temurin 25.0.2) predates the patched 25.0.5.1+2 runtime
+  referenced by CVE-2026-114938; the JVM flag provides a local mitigation.
+
+## Validation
+
+- Built from Git tag `v2.6.0`, commit
+  `aa7d6c0a0dc8b2e861fe20a501839ac5a6a79519`, Gradle 9.9.2, Temurin 25.0.2.
+- Installed JAR: `%USERPROFILE%\.kicad-mcp\freerouting\freerouting-2.6.0.jar`,
+  66,225,927 bytes, SHA-256
+  `d6794ff8d4981514efad59fdd7699efb2ef37cd840d575e221cf3adbc4c08386`.
+- `check_autorouter`: `ok: true`, `jar_version: 2.6.0`,
+  `install_source: git`, `java_major: 25`, install metadata includes tag,
+  commit, SHA-256.
+- `java -XX:-UseBASE64Intrinsics -jar freerouting-2.6.0.jar -help` reports
+  `Freerouting v2.6.0 (build-date: 2026-12-02)`.
+- `pytest tests`: **87 passed** (10 autoroute tests).
+- `scripts/check_release.py`: `OK: version 0.9.9, 139 tools`.
+- `scripts/validate_skills.py`: OK (139 tools).
+- Not committed or pushed to Git, per the user's instruction.
+
+# 2026-12-02: Freerouting tuning + managed Temurin 25.0.5.1+2
+
+## Summary
+
+- Installed Eclipse Temurin JDK `25.0.5.1+2` under
+  `%USERPROFILE%\.kicad-mcp\jdk\jdk-25.0.5.1+2` from the Adoptium API zip
+  (SHA-256 `849d380ab0a64d9098e7d3a2de28beb73841c3b255c8284f019ccd8748c5eb5b`).
+- `src/kicad_mcp/autoroute.py`:
+  - `_java_candidates()` now includes managed JDKs under
+    `~/.kicad-mcp/jdk/*/bin/java.exe` and `<repo>/tools/jdk*/bin/java.exe`.
+  - `find_java()` ranks candidates by full version, so Temurin 25.0.5.1+2 wins
+    over older JDK 25 installs.
+  - `check_autorouter()` reports `java_version` and `java_security_ok`
+    (minimum `25.0.5.1`); `JAVA_SECURITY_NOTE` documents CVE-2026-114938.
+  - `autoroute()`:
+    - `use_project_rules=True` passes `-de DSN+.kicad_pcb+.kicad_pro`
+      (+`.kicad_dru` when present), so Freerouting honours zone
+      clearances/min thickness, copper-to-edge/hole clearances, minimum track
+      width and KiCad custom rules.
+    - Uses the canonical `--router.autorouter.max_passes` instead of the
+      deprecated `-mp`.
+    - Adds `--gui.enabled=false`, `-l en`,
+      `--usage_and_diagnostic_data.disable_analytics=true`,
+      `--router.result_json=<ses>.result.json`.
+    - Adds tuning options: `ignore_net_classes`, `priority_net_classes`,
+      `plane_as_priority`/`plane_share_gap_um`, `via_costs`/`plane_via_costs`/
+      `plane_nets`, `optimizer_enabled`/`patience`/`max_passes`/
+      `improvement_threshold`/`via_nudge_enabled`, `stagnation_pass_limit`,
+      `max_threads`, `item_order_seed`.
+    - Returns `routing_result` (full manifest), `routing_summary` (final state,
+      score, incomplete connections, clearance violations, traces/vias/length),
+      `design_inputs`, optimizer settings and `command`.
+    - `refill=True` refills copper zones after the SES import.
+- `src/kicad_mcp/server.py`: `autoroute` tool exposes the new tuning parameters
+  and documents the project-aware workflow.
+- `tests/test_autoroute.py`: project-input/refill assertions, tuning-option test
+  (11 tests total).
+- `README.md`: v0.9.9 notes, install prerequisites, version history, test count.
+- `~/.config/opencode/skills/kicad/SKILL.md`: managed JDK, project-aware
+  autoroute and tuning guidance.
+
+## Files Changed
+
+- `scripts/install_freerouting_from_git.ps1` (managed JDK discovery)
+- `src/kicad_mcp/autoroute.py`
+- `src/kicad_mcp/server.py`
+- `tests/test_autoroute.py`
+- `README.md`
+- `log.md`
+- `~/.config/opencode/skills/kicad/SKILL.md` (outside the Git repository)
+
+## Reason
+
+The user requested Temurin 25.0.5.1+2 or newer and a better way to use
+Freerouting. The JDK update removes the unpatched-runtime risk, and the
+autoroute changes use Freerouting 2.6 features that were previously ignored:
+KiCad project/board inputs, canonical CLI settings, optimizer tuning and the
+result manifest.
+
+## Root Cause / Analysis
+
+- KiCad's DSN export carries only net-class clearances. Zone clearances and
+  minimum thickness, copper-to-edge/hole clearance, minimum track width and
+  `.kicad_dru` custom rules are lost unless Freerouting also receives the
+  `.kicad_pcb` / `.kicad_pro` / `.kicad_dru` files. Freerouting 2.6 supports
+  these inputs via `-de` (documented in `docs/command_line_arguments.md`).
+- The MCP used the deprecated `-mp` shorthand; the canonical setting is
+  `--router.autorouter.max_passes`.
+- Freerouting's optimizer defaults are useful, but `patience` and
+  `improvement_threshold` control quality vs runtime; `priority_net_classes`
+  and `plane_as_priority` improve critical-net and plane-pad routing.
+- `--router.result_json` exposes score, incomplete connections and clearance
+  violations, which the MCP previously could not report.
+- A zone refill is required after SES import before DRC.
+
+## Validation
+
+- Temurin `25.0.5.1+2` installed; `java -version` reports `25.0.5.1`.
+- Freerouting 2.6.0 rebuilt from tag `v2.6.0` (commit `aa7d6c0a`) with the new
+  JDK: JAR SHA-256 `ec769e17955d5103112ce9ebc11f58fb48a703ef0affeb56b0ce01e8e2b2a137`,
+  `install.json` java_home `...\.kicad-mcp\jdk\jdk-25.0.5.1+2`.
+- `check_autorouter`: `ok: true`, `jar_version: 2.6.0`, `install_source: git`,
+  `java_version: 25.0.5.1`, `java_security_ok: true`.
+- End-to-end smoke test on a demo board copy:
+  - `design_inputs` = DSN + `.kicad_pcb` + `.kicad_pro`.
+  - optimizer `balanced`, `--router.result_json` written.
+  - `refill` returned `zone_count: 1`.
+  - SES import: 391 tracks / 6 vias; routing summary incomplete connections 0,
+    clearance violations 0, score 1000.
+- `pytest tests`: **88 passed**.
+- `scripts/check_release.py`: `OK: version 0.9.9, 139 tools`.
+- `scripts/validate_skills.py`: OK (139 tools).
+- Not committed or pushed to Git, per the user's instruction.
+
 # 2026-12-02: KiCad MCP server v0.9.8 (edit-safety hardening after EN4 CAM J7 work)
 
 ## Summary

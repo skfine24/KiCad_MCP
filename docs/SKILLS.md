@@ -1,9 +1,10 @@
 # PCB Engineering Skills
 
 This document describes the PCB engineering skill suite shipped with
-KiCad_MCP v0.9.7. The skills are OpenCode instructions for the agent; they are
+KiCad_MCP v0.9.11. The skills are OpenCode instructions for the agent; they are
 **not** MCP tools. The KiCad_MCP server remains responsible for all KiCad
-operations and still exposes the same 121 tools.
+operations and exposes the core profile (26 tools) or the full legacy profile
+(139 tools) depending on `KICAD_MCP_PROFILE`.
 
 ## 1. Overview
 
@@ -85,23 +86,24 @@ The full project review uses nine stages:
 | Stage | Skill | Evidence |
 |---|---|---|
 | 1. Project inspection | `general-pcb-design` | file inventory, revisions, requirements |
-| 2. Schematic review | `pcb-schematic-review` | `read_schematic`, `run_erc`, netlist |
+| 2. Schematic review | `pcb-schematic-review` | `sch_describe`, `sch_validate`, netlist |
 | 3. Component selection review | `pcb-schematic-review` | datasheets, MPN, orderability |
 | 4. Component placement review | `pcb-placement-review` | board info, overlap/courtyard/mechanical |
-| 5. Routing review | `pcb-routing-review` | `list_tracks`, `run_drc` |
+| 5. Routing review | `pcb-routing-review` | `board_tracks`, `board_validate` |
 | 6. Electrical verification | `pcb-routing-review` | DRC, current and voltage-drop calculations |
-| 7. Mechanical verification | `pcb-placement-review` | `mechanical_check`, edge/courtyard/3D |
+| 7. Mechanical verification | `pcb-placement-review` | `board_validate`, edge/courtyard/3D |
 | 8. Manufacturing verification | `pcb-manufacturing-review` | Gerber/drill/BOM/CPL + manifest |
 | 9. Final engineering report | `general-pcb-design` | combined findings, PASS/CONDITIONAL/FAIL |
 
 Each specialized skill may run independently when explicitly requested, but its
 report must state which stages were not performed.
 
-## 5. MCP tool mapping
+## 5. MCP tool mapping (core profile v0.9.11)
 
-All tool names below are registered in the v0.9.7 server (121 tools). Always
-inspect the live schema before calling a tool; argument names and defaults can
-change between releases.
+All tool names below are registered in the core profile (26 tools). The full
+139-tool profile remains available for legacy workflows. Always inspect the
+live schema before calling a tool; argument names and defaults can change
+between releases.
 
 ### 5.1 General and drone design
 
@@ -109,112 +111,87 @@ Read-only inspection:
 
 | Purpose | Tools |
 |---|---|
-| Revisions | `sch_revision`, `pcb_revision` |
-| Schematic | `read_schematic`, `list_components`, `sch_get_symbol_pins` |
-| Connectivity | `export_netlist`, `list_nets`, `trace_net` |
-| Validation | `run_erc`, `run_drc` |
-| Board data | `get_board_info`, `get_board_footprint_info`, `get_pad_info`, `get_footprint_bbox` |
-| Tracks | `list_tracks`, `find_duplicate_tracks`, `find_isolated_islands` |
-| Mechanical | `mechanical_check`, `check_courtyard`, `check_component_overlaps`, `check_3d_models`, `check_silk_overlaps`, `board_edge_clearance` |
-| Libraries | `search_symbols`, `search_footprints`, `get_pinout`, `get_footprint_info`, `list_libraries` |
-| Sourcing | `check_orderable_bom`, `check_orderable_pcb_bom`, `bom_validate_mpn`, `search_parts`, `get_part` |
-| Manufacturing read-only | `export_gerbers`, `export_drill`, `export_bom`, `export_pos`, `export_cpl`, `verify_cpl`, `verify_manufacturing_output` |
-| Status | `get_kicad_version`, `doctor`, `self_test` |
+| Revisions | `project_describe`, `board_describe`, `sch_describe` |
+| Schematic | `sch_describe`, `sch_component` |
+| Connectivity | `board_net`, `board_describe` |
+| Validation | `sch_validate`, `board_validate`, `drc_fix_plan` |
+| Board data | `board_describe`, `board_footprint` |
+| Tracks | `board_tracks` |
+| Mechanical | `board_validate` |
+| Power | `power_analyze` |
+| Sourcing | `parts_search`, `parts_bom` |
+| Manufacturing read-only | `manufacturing_verify` |
+| Status | `system_info`, `system_capabilities` |
 
 ### 5.2 Schematic review
 
-`read_schematic`, `list_components`, `export_netlist`, `list_nets`,
-`trace_net`, `run_erc`, `sch_revision`, `sch_get_symbol_pins`, `get_pinout`,
-`get_footprint_info`, `check_orderable_bom`, `bom_validate_mpn`, `search_parts`,
-`get_part`, `compare_parts`.
+`sch_describe`, `sch_component`, `sch_validate`, `board_net`,
+`project_diff`, `parts_bom`.
 
 Argument notes:
 
-- `run_erc(schematic_path=..., severity=..., type_filter=..., include_items=True)`
-- `export_netlist(schematic_path=..., refresh=True)`
-- `list_nets(schematic_path=..., refresh=True)`
-- `trace_net(schematic_path=..., net_name=...)`
-- `sch_revision(schematic_path=...)`
+- `sch_validate(schematic_path=..., include_items=True)`
+- `sch_describe(schematic_path=..., include_components=True)`
+- `sch_component(schematic_path=..., ref=...)`
+- `board_net(pcb_path=..., net=..., schematic_path=...)`
+- `project_diff(old_pcb_path=..., new_pcb_path=..., old_schematic_path=..., new_schematic_path=...)`
+- `parts_bom(action="validate", path=...)`
 
 ### 5.3 Placement review
 
-`get_board_info`, `get_board_footprint_info`, `get_pad_info`,
-`get_footprint_bbox`, `check_component_overlaps`, `check_courtyard`,
-`mechanical_check`, `board_edge_clearance`, `check_silk_overlaps`,
-`check_3d_models`, `render_pcb`.
+`board_describe`, `board_footprint`, `board_validate`, `render_pcb`.
 
 Argument notes:
 
-- `get_board_info(pcb_path=...)`
-- `get_board_footprint_info(pcb_path=..., ref=...)`
-- `get_footprint_bbox(pcb_path=..., ref=...)`
-- `check_component_overlaps(pcb_path=..., min_gap_mm=...)`
-- `check_courtyard(pcb_path=...)`
-- `mechanical_check(pcb_path=..., min_edge_clearance_mm=...)`
-- `board_edge_clearance(pcb_path=..., min_mm=...)`
+- `board_describe(pcb_path=..., include_footprints=True)`
+- `board_footprint(pcb_path=..., ref=...)`
+- `board_validate(pcb_path=..., min_edge_clearance_mm=...)`
 
 ### 5.4 Routing review
 
-`get_board_info`, `list_tracks`, `get_pad_info`, `find_duplicate_tracks`,
-`find_isolated_islands`, `run_drc`, `trace_net`, `pcb_revision`, `render_pcb`.
+`board_describe`, `board_tracks`, `board_footprint`, `board_validate`,
+`board_net`, `power_analyze`, `render_pcb`.
 
 Argument notes:
 
-- `get_board_info(pcb_path=...)`
-- `list_tracks(pcb_path=..., net=..., layer=..., bbox=...)`
-- `run_drc(pcb_path=..., severity=..., type_filter=..., include_items=True)`
+- `board_describe(pcb_path=...)`
+- `board_tracks(pcb_path=..., net=..., layer=..., bbox=..., limit=...)`
+- `board_validate(pcb_path=..., schematic_path=..., include_items=True)`
+- `power_analyze(pcb_path=..., requirements=[{net, current_a, copper_oz, temp_rise_c, max_drop_mv}])`
 
 Authorized autoroute sequence (each step writes files and needs approval):
 
 ```text
-check_autorouter()
-export_dsn(pcb_path=..., dsn_path=...)
-autoroute(pcb_path=..., confirm=True)
-import_ses(pcb_path=..., ses_path=...)
-refill_zones(pcb_path=...)
-run_drc(pcb_path=...)
+system_info()
+autoroute_plan(pcb_path=...)
+autoroute_run(pcb_path=..., confirm=True)
+board_validate(pcb_path=..., schematic_path=...)
+manufacturing_build(pcb_path=..., schematic_path=..., output_dir=...)
 ```
 
 ### 5.5 Manufacturing review
 
-`run_erc`, `run_drc`, `mechanical_check`, `check_courtyard`,
-`check_component_overlaps`, `check_silk_overlaps`, `board_edge_clearance`,
-`export_gerbers`, `export_drill`, `export_bom`, `export_pos`, `export_cpl`,
-`verify_cpl`, `manufacturing_profile`, `verify_manufacturing_output`,
-`export_step`, `export_pdf`.
+`board_validate`, `sch_validate`, `manufacturing_build`,
+`manufacturing_verify`, `parts_bom`.
 
 Argument notes:
 
-- `export_gerbers(pcb_path=..., output_dir=..., layers=..., profile=...)`
-- `export_drill(pcb_path=..., output_dir=...)`
-- `export_bom(schematic_path=..., output_path=...)`
-- `export_pos(pcb_path=..., output_path=...)`
-- `export_cpl(pcb_path=..., output_path=..., bom_path=..., schematic_path=..., include_tht=..., strict=...)`
-- `verify_cpl(pcb_path=..., cpl_path=..., bom_path=..., schematic_path=..., position_tolerance_mm=..., rotation_tolerance_deg=..., strict=...)`
-- `manufacturing_profile(pcb_path=..., schematic_path=..., output_dir=..., profile=...)`
-- `verify_manufacturing_output(output_dir=..., manifest_path=...)`
+- `manufacturing_build(pcb_path=..., schematic_path=..., output_dir=..., profile=..., include_step=..., include_pdf=..., include_bom=..., include_cpl=...)`
+- `manufacturing_verify(pcb_path=..., output_dir=..., manifest_path=..., cpl_path=..., bom_path=..., schematic_path=...)`
+- `parts_bom(action="validate", path=...)`
 
 ### 5.6 Write tools
 
 These tools modify files or create outputs. They require explicit authorization,
 the live schema check, `dry_run=True` where supported, `expected_revision` from
-`pcb_revision`/`sch_revision`, `backup=True` where supported, and `confirm=True`
+`board_describe`/`sch_describe`, `backup=True` where supported, and `confirm=True`
 where the server requires it.
 
 ```text
-pcb_batch, move_footprint, place_footprint, delete_footprint,
-set_footprint_value, replace_footprint, replace_footprints,
-set_footprint_attributes, set_footprint_lib_id, set_track_width,
-set_via_size, widen_net, add_tracks, add_via, delete_tracks, trim_track,
-prune_dangling, refill_zones, clear_routing, add_board_text,
-fix_starved_thermals, set_zone_connection, add_zone, add_keepout,
-set_zone_priority, remove_islands, delete_zone, export_dsn, import_ses,
-autoroute, edit_begin, edit_commit, manufacturing_profile,
-sch_batch, sch_add_wire, sch_add_label, sch_add_no_connect,
-sch_set_value, sch_set_property, sch_add_symbol, sch_delete_item
+board_edit, sch_edit, manufacturing_build, manufacturing_release, autoroute_run
 ```
 
-`pcb_batch` and `sch_batch` are write tools even when `dry_run=True`.
+`board_edit` and `sch_edit` are write tools even when `dry_run=True`.
 
 ## 6. Installation
 
@@ -308,20 +285,15 @@ loaded on demand; supporting files are read only when the skill directs it.
 
 ## 9. Validation report
 
-Validation date: 2026-12-01. Environment: Windows, KiCad_MCP v0.9.7,
-121 registered tools.
+Validation date: 2026-12-03. Environment: Windows, KiCad_MCP v0.9.11,
+139 full-profile tools + 26 core-profile tools.
 
 | Check | Command | Result |
 |---|---|---|
-| Skill frontmatter, IDs, general-standard reference, tool names | `python scripts/validate_skills.py` | **PASS** — `OK: 6 skills, 121 registered tools, all frontmatter and tool references valid` |
-| Release metadata (README version and tool count) | `python scripts/check_release.py` | **PASS** — `OK: version 0.9.7, 121 tools` |
-| Unit and regression tests | `pytest -q --basetemp <writable-temp>` | **PASS** — 63 passed |
-| Installer: dry-run | `install_skills.ps1 -DryRun` | **PASS** — 6 planned, `kicad` untouched |
-| Installer: install | `install_skills.ps1` | **PASS** — 6 installed, 6/6 verified |
-| Installer: re-install | `install_skills.ps1` | **PASS** — 6 skipped, 6/6 verified |
-| Installer: update without approval | `install_skills.ps1 -Mode Update` | **PASS** — 6 skipped (non-interactive), 6/6 verified |
-| Installer: update with approval | `install_skills.ps1 -Mode Update -Force` | **PASS** — 6 updated, 6/6 verified |
-| Unrelated skill preservation | `kicad/SKILL.md` content check | **PASS** — unchanged |
+| Skill frontmatter, IDs, general-standard reference, tool names | `python scripts/validate_skills.py` | **PASS** — `OK: 6 skills, 139 full tools + 26 core tools, all frontmatter and tool references valid` |
+| Release metadata (README version and tool count) | `python scripts/check_release.py` | **PASS** — `OK: version 0.9.11, 139 tools` |
+| Unit and regression tests | `pytest -q --basetemp <writable-temp>` | **PASS** — 102 passed |
+| Installer: update with approval | `install_skills.ps1 -Mode Update -Force` | **PASS** — 6 updated, 6/6 verified, `kicad` untouched |
 
 Notes:
 
@@ -329,8 +301,8 @@ Notes:
   (`%LOCALAPPDATA%\Temp\pytest-of-<user>`) returned a Windows `PermissionError`
   in this environment. The suite passed with `--basetemp` pointed at a writable
   directory. This is an environment issue, not a code failure.
-- The MCP server tool registry is unchanged at 121 tools; no server behavior was
-  modified for this release.
+- The core profile is selected with `KICAD_MCP_PROFILE=core` (26 tools); the
+  full 139-tool profile remains available for legacy workflows.
 - The skill suite is documentation and workflow only. It does not add MCP tools,
   change tool schemas or alter KiCad files.
 
