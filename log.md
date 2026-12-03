@@ -1,3 +1,44 @@
+# 2026-12-03: EN4 GND stitching vias (isolated groups 6 -> 3)
+
+## Summary
+
+- Added two GND stitching vias:
+  - `(35.8, 1.3)` mm, 0.6/0.3 mm: connects the In1.Cu and B.Cu zone-1
+    islands to the main GND plane.
+  - `(3.8, 39.3)` mm, 0.6/0.3 mm: connects the In2.Cu zone-4 island to the
+    main GND plane.
+- GND isolated groups: 6 -> 3; GND island count remains 39.
+- DRC: 0 errors / 2 warnings / 0 unconnected (unchanged).
+- Vias: 148 -> 150; tracks_total: 1229 -> 1231; board SHA-256:
+  `3f437240...` -> `c095f8ab7a11b84cec4375080354d24331fbb716148d7b22ab2ea8073e2eeeef`.
+- The remaining 3 isolated groups are tiny F.Cu/B.Cu islands (0.55, 0.18,
+  0.04 mm²), matching the 2 copper slivers.
+- `tests/fixtures/en4_summary.json` updated.
+
+## Files Changed
+
+- `tests/fixtures/en4_summary.json`
+- `log.md`
+- EN4 board in the shared project folder (outside Git) and its pre-edit backup.
+
+## Reason
+
+Connect floating GND fills to the main GND plane without changing zone
+settings or refilling. Both candidate points were verified to be inside GND
+fills on all four copper layers with at least 1.0 mm clearance to non-GND
+items.
+
+## Validation
+
+- `board_validate`: DRC 0 errors / 2 warnings / 0 unconnected; GND isolated
+  groups 3; copper slivers 2; silk over pad 8; edge-clearance violations 29;
+  keepout violations 0; collinear overlap pairs 0.
+- `review_run`: CONDITIONAL.
+- `pytest tests`: **118 passed** with `KICAD_EN4_DIR` set.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `scripts/ci_check.py`: CI checks passed.
+
 # 2026-12-03: EN4 board cleanup (redundant +3V3 segment removed)
 
 ## Summary
