@@ -1,5 +1,5 @@
 {
-  "sha256": "f0ed149f7f3120490ae472e38765473edf9c49ab3339f016e39a51ea099520a3",
+  "sha256": "3f43724043418c49722900ee571c60bbb7ad495ea6c9ada0b6e5f3453f72247c",
   "board_size": {
     "width_mm": 40,
     "height_mm": 45,
@@ -17,10 +17,10 @@
   "stackup": null,
   "stats": {
     "footprints": 138,
-    "tracks": 1082,
+    "tracks": 1081,
     "arcs": 0,
     "vias": 148,
-    "tracks_total": 1230,
+    "tracks_total": 1229,
     "zones": 5,
     "pads": 477
   },
@@ -33,6 +33,6 @@
     "silk_over_pad": 8,
     "edge_clearance_violations": 29,
     "keepout_violations": 0,
-    "collinear_overlap_pairs": 1
+    "collinear_overlap_pairs": 0
   }
 }

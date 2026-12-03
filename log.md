@@ -1,3 +1,43 @@
+# 2026-12-03: EN4 board cleanup (redundant +3V3 segment removed)
+
+## Summary
+
+- Removed redundant collinear `B.Cu` `+3V3` segment
+  `711937e0-a72e-4597-832f-048f2bef6f07`. The segment was fully covered by
+  `718b6fbc-7eb9-484c-83af-46deed816db0`, so connectivity is unchanged.
+- Board backup created next to the EN4 board before the edit.
+- Board SHA-256: `f0ed149f...` -> `3f43724043418c49722900ee571c60bbb7ad495ea6c9ada0b6e5f3453f72247c`.
+- Tracks: 1082 -> 1081; tracks_total: 1230 -> 1229; collinear overlap pairs:
+  1 -> 0.
+- `tests/fixtures/en4_summary.json` updated to the new SHA, track counts and
+  overlap count.
+
+## Files Changed
+
+- `tests/fixtures/en4_summary.json`
+- `log.md`
+- EN4 board in the shared project folder (outside Git) and its timestamped
+  pre-edit backup.
+
+## Reason
+
+Remove a redundant overlapping track segment found by duplicate-track
+analysis. Zone island-removal trials were evaluated on copies but rejected:
+`area` removal increased DRC warnings and `always` removal did not reduce the
+six isolated GND groups, so no zone settings were changed.
+
+## Validation
+
+- `board_validate`: DRC 0 errors / 2 warnings / 0 unconnected; GND isolated
+  groups 6; copper slivers 2; silk over pad 8; edge-clearance violations 29;
+  keepout violations 0; collinear overlap pairs 0.
+- `review_run`: CONDITIONAL.
+- `pytest tests`: **118 passed** with `KICAD_EN4_DIR` set.
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `scripts/ci_check.py`: CI checks passed.
+- No schematic changes.
+
 # 2026-12-03: README version history split
 
 ## Summary
