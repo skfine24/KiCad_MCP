@@ -1,5 +1,5 @@
 {
-  "sha256": "dcb3b6125dc262e39f49465986359a154715758cbd330cda8e79e7f404c2e134",
+  "sha256": "8289c0094f024d5d41b866e2bc23946419f7b1f179fc32e3970131a5d9f06b49",
   "board_size": {
     "width_mm": 40,
     "height_mm": 45,
@@ -26,10 +26,10 @@
   },
   "validation": {
     "drc_error": 0,
-    "drc_warning": 2,
+    "drc_warning": 1,
     "drc_unconnected": 0,
-    "gnd_isolated_groups": 3,
-    "copper_slivers": 2,
+    "gnd_isolated_groups": 0,
+    "copper_slivers": 1,
     "silk_over_pad": 0,
     "edge_clearance_violations": 29,
     "keepout_violations": 0,

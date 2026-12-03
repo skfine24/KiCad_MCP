@@ -1,3 +1,49 @@
+# 2026-12-03: EN4 floating-copper cleanup + edge-clearance review
+
+## Summary
+
+- Removed three floating zone-fill islands from EN4:
+  - zone 0 `F.Cu` polygon 5 (0.555 mm²)
+  - zone 0 `F.Cu` polygon 3 (0.042 mm²)
+  - zone 2 `B.Cu` polygon 2 (0.176 mm²)
+- GND isolated groups: 3 -> 0; copper slivers: 2 -> 1; DRC warnings: 2 -> 1;
+  unconnected: 0.
+- The remaining sliver is `F.Cu` zone 0 island 3 (0.11 mm²), connected to
+  `U12.4`. It is not isolated, so it was left to avoid disconnecting `U12.4`.
+- Edge clearance: the 29 items are 8 `M1`-`M4` pads (0.35 mm), 23 copper
+  traces/vias (minimum 0.315 mm on `VBAT_RAW`) and 14 courtyards. JLCPCB's
+  standard copper-to-edge minimum is 0.3 mm, so the copper items are accepted;
+  no board change.
+- Manufacturing release rebuilt and verified: all Gerber layers and drill
+  files present, BOM 133 refs, CPL 126 SMD refs, 7 THT refs intentionally
+  excluded from the CPL, `verify ok: true`, `cpl.ok: true`, `errors: []`.
+- Board SHA-256: `dcb3b612...` ->
+  `8289c0094f024d5d41b866e2bc23946419f7b1f179fc32e3970131a5d9f06b49`.
+- `tests/fixtures/en4_summary.json` updated.
+
+## Files Changed
+
+- `tests/fixtures/en4_summary.json`
+- `log.md`
+- EN4 board in the shared project folder (outside Git) and its pre-edit backup.
+
+## Reason
+
+Remove floating copper islands that caused GND-isolated and copper-sliver
+warnings, and document the edge-clearance review against the fab's copper-to-edge
+limit.
+
+## Validation
+
+- `board_validate`: DRC 0 errors / 1 warning / 0 unconnected; GND isolated
+  groups 0; copper slivers 1; silk over pad 0; edge-clearance violations 29;
+  keepout violations 0; collinear overlap pairs 0.
+- `review_run`: CONDITIONAL.
+- `manufacturing_release` / `manufacturing_verify`: `ok: true`,
+  `cpl.ok: true`, `errors: []`.
+- `pytest tests`: **122 passed**.
+- `check_release.py`, `validate_skills.py`, `ci_check.py`: PASS.
+
 # 2026-12-03: Manufacturing verification fix + EN4 release check
 
 ## Summary
