@@ -1,3 +1,32 @@
+# 2026-12-03: README version history split
+
+## Summary
+
+- Moved every "What's new" section before v0.9.11 (v0.9.10 through v0.8.0)
+  and the version table from `README.md` to `docs/VERSION_HISTORY.md`.
+- `README.md` now keeps only the v0.9.11 changes and links to the history
+  document under "Older releases".
+- `docs/VERSION_HISTORY.md` (new): full release notes before v0.9.11 plus the
+  complete version table.
+
+## Files Changed
+
+- `README.md`
+- `docs/VERSION_HISTORY.md` (new)
+- `log.md`
+
+## Reason
+
+Keep the README focused on the current release while preserving the full
+release history in a dedicated document.
+
+## Validation
+
+- `check_release.py`: `OK: version 0.9.11, 139 tools`.
+- `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
+- `pytest tests`: **118 passed** with `KICAD_EN4_DIR` set.
+- `scripts/ci_check.py`: CI checks passed.
+
 # 2026-12-03: Merge lcsc-search (v0.9.11) into main
 
 ## Summary
