@@ -41,6 +41,18 @@ cache with false library-link warnings.
 - `validate_skills.py`: `OK: 6 skills, 139 full tools + 26 core tools`.
 - `scripts/ci_check.py`: CI checks passed.
 
+## Follow-up trial (not applied)
+
+- The remaining 60 `endpoint_off_grid` items are wire endpoints: 39 are free,
+  19 coincide with symbol pins, 1 with a label/junction, and 1 wire was not
+  found by UUID.
+- A two-stage trial (include power symbols, then snap free wire-endpoint groups)
+  reduced `endpoint_off_grid` to 8 but introduced 3 errors
+  (`label_dangling`/`multiple_net_names`) and 3 `pin_to_pin` warnings; rejected.
+- The two `pin_to_pin` warnings are `#FLG3` (`power:PWR_FLAG` on GND) connected
+  to U4 `SDO/AD0` and U5 `SDO`. These look like intentional I2C address straps,
+  so no schematic change was made.
+
 # 2026-12-03: EN4 silk-over-pad cleanup via project-local footprints
 
 ## Summary
