@@ -27,7 +27,7 @@ def test_core_system_info_and_registry():
     assert info["ok"] is True
     assert info["profile"] == "core"
     assert info["version"] == __version__
-    assert info["tool_count"] == 26
+    assert info["tool_count"] == 33
     assert info["autorouter"]["jar_version"] == "2.6.0"
     assert "cache" in info
 
@@ -36,7 +36,7 @@ def test_core_system_info_and_registry():
     tools = [key for key in components if str(key).startswith("tool:")]
     templates = [key for key in components if str(key).startswith("template:")]
     prompts = [key for key in components if str(key).startswith("prompt:")]
-    assert len(tools) == 26
+    assert len(tools) == 33
     assert len(templates) == 8
     assert len(prompts) == 4
 
@@ -194,6 +194,32 @@ def test_core_power_analyze():
     assert result["results"]
     assert result["results"][0]["status"] in ("PASS", "FAIL", "UNKNOWN")
     assert "assumptions" in result
+    assert result["zone_analysis_included"] is True
+    assert "effective_width_mm" in result["results"][0]
+
+
+def test_core_stackup_analyze():
+    result = core_server.stackup_analyze(str(PCB))
+    assert result["stackup_source"] in ("board", "synthesized")
+    assert result["layers"]
+    assert result["assumptions"]["field_solver"] is False
+    for layer in result["layers"]:
+        assert "impedance_table" in layer
+
+
+def test_core_thermal_via_analyze():
+    ref = board_parser.read_board(PCB)["footprints"][0]["reference"]
+    result = core_server.thermal_via_analyze(str(PCB), ref)
+    assert result["reference"] == ref
+    assert "via_count" in result
+    assert result["status"] in ("PASS", "FAIL", "UNKNOWN")
+
+
+def test_core_library_sync():
+    result = core_server.library_sync(str(PCB))
+    assert result["checked"] > 0
+    assert "difference_counts" in result
+    assert "out_of_sync_refs" in result
 
 
 def test_revision_cache_roundtrip(tmp_path):

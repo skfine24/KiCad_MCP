@@ -54,6 +54,9 @@ def _collect_files(root: Path, exclude: set[str] | None = None) -> list[dict]:
         relative = path.relative_to(root).as_posix()
         if relative in exclude:
             continue
+        # Backups are editor artefacts, not manufacturing deliverables.
+        if relative.endswith(".bak") or ".bak." in relative:
+            continue
         rows.append(
             {
                 "path": relative,
@@ -200,6 +203,7 @@ def manufacturing_profile(
             out_dir / f"{stem}-cpl.csv",
             bom_path=bom_path if include_bom and sch is not None else None,
             schematic_path=sch,
+            rotation_map_path=cpl.default_rotation_map(pcb),
         )
     if include_step:
         exports["step"] = kicad_cli.export_step(pcb, out_dir / f"{stem}.step")

@@ -1,3 +1,150 @@
+# 2026-12-05: v0.9.12 release
+
+## Summary
+
+- Bumped `kicad_mcp.__version__` from `0.9.11` to `0.9.12`.
+- README release notes cover the 0.9.12 changes: schematic/PCB edit fixes,
+  geometry search, zone-aware power analysis, stackup impedance, thermal-via
+  analysis, library sync, manufacturing repack and CPL normalization.
+- Core profile is 33 tools, 8 resources and 4 prompts; the full 139-tool
+  legacy profile is unchanged.
+- Install examples now pin `@v0.9.12`.
+
+## Files Changed
+
+- `src/kicad_mcp/__init__.py`
+- `README.md`
+- `log.md`
+
+## Validation
+
+- `scripts/check_release.py`: `OK: version 0.9.12, 139 tools`.
+- Full test suite: `123 passed, 2 skipped`.
+- `scripts/package_release.py` built:
+  - `dist/kicad_mcp-0.9.12-py3-none-any.whl`
+    SHA-256 `ff9afac153208c529c832bf6dc58a87335cb9f78829193485f3442a75acb21bc`
+  - `dist/kicad_mcp-0.9.12.tar.gz`
+    SHA-256 `9f4d0afb89959d174f7693493cfb745aa1cc000271a122e732be33b1e4b3c20a`
+  - `dist/SHA256SUMS.txt`
+- EN6 PCB/schematic SHAs are unchanged; all new analysis tools are read-only.
+
+## Remaining
+
+- Git tag `v0.9.12` and remote publication are release steps outside the
+  package build; run them after review.
+
+---
+
+# 2026-12-05: Core-profile reliability + design-iteration improvements
+
+## Summary
+
+- Fixed `sch_edit` `_at_xy` NameError in `delete_no_connect`/`delete_label`;
+  labels can now be deleted by UUID or text+near.
+- Added `set_symbol_attribute` and `set_label_type` operations;
+  `add_symbol` accepts `in_bom`, `on_board`, `exclude_from_sim` and `dnp`.
+- Fixed `board_tracks` layer filtering (`LSET.Contains` expects a
+  `PCB_LAYER_ID`, not a plain integer).
+- `board_validate` now returns `drc_error_items` (error items even when
+  `include_items=false`), `parity_classification` (benign net-prefix/NC/
+  metadata/mechanical), and reads the project's
+  `min_copper_edge_clearance` (EN6: 0.3 mm instead of 0.5 mm).
+- `board_edit`: `place_footprint` resolves `lib_id` through the project
+  `fp-lib-table`, returns pad positions/nets; `move_footprint` returns pads;
+  `add_tracks`/`add_via` support `create_net`.
+- Manufacturing: project-level `rotation_overrides.json` is applied by
+  build/verify (EN6 USB-C J1=0); `.bak` files are excluded from manifest/zip;
+  new `manufacturing_repack` refreshes manifest hashes and zip after manual
+  CPL/BOM edits.
+- CPL polarity audit normalizes leading `/` in net names (Q6/Q7/Q9/Q10
+  false positives).
+- GND island/via metrics are marked approximate with notes.
+- Added read-only geometry search tools: `find_free_area` (rectangular
+  placement candidates), `find_via` (legal through-via positions) and
+  `find_route` (single-layer A* track path), with all-layer clearance,
+  hole-clearance and keepout checks.
+- P2 analysis: `power_analyze` is zone-aware (zone filled area, equivalent
+  width, bbox min dimension, min thickness) and estimates via-barrel
+  ampacity; zone nets skip the track-only drop check.
+- Added `stackup_analyze`: IPC-2141 microstrip/stripline impedance per copper
+  layer, width tables, target checks and suggested widths (single-ended and
+  edge-coupled differential).
+- Added `thermal_via_analyze`: finds same-net vias in/near a footprint pad,
+  estimates plated-barrel thermal resistance, recommends via count for a
+  target C/W.
+- Added `library_sync`: compares board footprints with their library
+  definitions (pad count/numbers/types/shapes/sizes/layers, SMD/THT flags),
+  mirrors pad layers for bottom-side footprints, resolves project nicknames
+  through `fp-lib-table`, and reports model/lib-id metadata as warnings.
+- Fixed `board_parser._netclasses` to read UTF-8 BOM `.kicad_pro` files
+  (EN6 netclasses were silently empty).
+
+## Files Changed
+
+- `src/kicad_mcp/sch_edit.py`
+- `src/kicad_mcp/pcb_edit.py`
+- `src/kicad_mcp/services/validation.py`
+- `src/kicad_mcp/services/manufacturing.py`
+- `src/kicad_mcp/manufacturing.py`
+- `src/kicad_mcp/cpl.py`
+- `src/kicad_mcp/core_server.py`
+- `src/kicad_mcp/server.py`
+- `src/kicad_mcp/geometry.py` (new)
+- `src/kicad_mcp/services/power.py`
+- `src/kicad_mcp/services/stackup.py` (new)
+- `src/kicad_mcp/services/thermal.py` (new)
+- `src/kicad_mcp/services/library_sync.py` (new)
+- `src/kicad_mcp/board_parser.py`
+- `src/kicad_mcp/library.py`
+- `src/kicad_mcp/legacy.py`
+- `tests/test_core_profile.py`
+- `tests/test_core_contract.py`
+- `README.md`
+- `kicad/EN6/rotation_overrides.json` (project)
+- `log.md`
+
+## Reason
+
+The EN6 ESC_5V/FET_CTRL re-spin exposed manual text edits, layer-filter
+failures, false-positive parity/polarity reports, and repeated manufacturing
+CPL corrections. These fixes remove the manual workarounds and make design
+iterations deterministic.
+
+## Validation
+
+- `py_compile` on all changed modules.
+- Full test suite: `123 passed, 2 skipped` (basetemp override for a Windows
+  temp permission issue).
+- Manual checks: layer filter returns F.Cu 548 / B.Cu 367 / In1.Cu 197
+  tracks; project edge clearance 0.3 mm; rotation override loads;
+  `repack` excludes `.bak` and updates manifest/zip; `place_footprint`
+  resolves `Drone:R_0402_1005Metric` and returns pads; `add_tracks
+  create_net` works; `sch_edit` set_symbol_attribute/set_label_type/
+  delete_label/delete_no_connect works on a temp schematic.
+- Geometry checks on EN6: `find_free_area` returned 743 candidates on B.Cu
+  (top 22.25, 30.25, score 2.167); `find_via` returned 214 GND candidates
+  (top 38.0, 16.0, score 2.028); `find_route` returned a clean `no_path`
+  result on a dense area without hanging.
+- P2 checks on EN6:
+  - `power_analyze` VBAT_RAW 5 A: zone equivalent width 9.82 mm passes, but
+    the single 0.3 mm via barrel (0.84 A) is flagged; GND 5 A passes with
+    33.1 mm equivalent width and 30 vias (18.2 A parallel estimate).
+  - `stackup_analyze` USB_DP/USB_DM F.Cu 0.15 mm, gap 0.15 mm: 121.4 ohm
+    vs 90 ohm target; suggested width 0.315 mm.
+  - `thermal_via_analyze` U1 pad 63: one GND via, 146.98 C/W, target 40 C/W
+    needs 4 vias.
+  - `library_sync`: 151/151 structurally in sync; 4 bare lib-id warnings
+    (H1-H4 resolved to `Drone:MountingHole_2.2mm`) and 13 3D-model filename
+    warnings.
+- Core tool count is now 33; `system_capabilities` lists the same 33 tools.
+
+## Remaining
+
+- Field-solver-grade impedance, blind/buried via thermal modeling and strict
+  model-filename sync are follow-ups, not current-scope requirements.
+
+---
+
 # 2026-12-03: EN4 floating-copper cleanup + edge-clearance review
 
 ## Summary

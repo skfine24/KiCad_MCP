@@ -392,15 +392,17 @@ def search_footprints(
     return {"query": query, "library": library, "count": len(matches), "footprints": matches}
 
 
-def _project_pretty_dirs(base_dir: Path | None) -> list[Path]:
-    """Return .pretty directories declared in the project's fp-lib-table.
+def _project_library_map(base_dir: Path | None) -> dict[str, Path]:
+    """Return ``{nickname: .pretty directory}`` from the project fp-lib-table.
 
     KiCad stores project libraries as ``(lib (name "Drone")(uri
-    "${KIPRJMOD}/libs/Drone.pretty"))``.  Resolving ``${KIPRJMOD}`` against
-    the board's directory lets ``Drone:Footprint`` work outside KiCad.
+    "${KIPRJMOD}/libs/Drone.pretty"))``.  The nickname is authoritative: a
+    project may map ``footprints`` to ``libs/custom_fp.pretty``.  Resolving
+    ``${KIPRJMOD}`` against the board's directory lets project nicknames work
+    outside KiCad.
     """
     if base_dir is None:
-        return []
+        return {}
     base = Path(base_dir)
     table = None
     for candidate_dir in (base, base.parent):
@@ -410,23 +412,24 @@ def _project_pretty_dirs(base_dir: Path | None) -> list[Path]:
             base = candidate_dir
             break
     if table is None:
-        return []
+        return {}
     try:
         root = sexpr.load_file(table)
     except Exception:
-        return []
-    dirs = []
+        return {}
+    mapping: dict[str, Path] = {}
     for lib in sexpr.get_all(root, "lib"):
+        nickname = sexpr.get_value(lib, "name")
         uri = sexpr.get_value(lib, "uri")
-        if not uri:
+        if not nickname or not uri:
             continue
         text = str(uri)
         text = text.replace("${KIPRJMOD}", str(base)).replace("$(KIPRJMOD)", str(base))
         text = os.path.expandvars(text)
         candidate = Path(text).expanduser()
         if candidate.is_dir():
-            dirs.append(candidate)
-    return dirs
+            mapping[str(nickname)] = candidate
+    return mapping
 
 
 def resolve_footprint(footprint: str, base_dir: str | Path | None = None) -> dict:
@@ -435,7 +438,8 @@ def resolve_footprint(footprint: str, base_dir: str | Path | None = None) -> dic
     global_pretty: list[Path] = []
     for parent in footprint_dirs():
         global_pretty.extend(sorted(parent.glob("*.pretty")))
-    search_dirs = _project_pretty_dirs(base) + global_pretty
+    project_map = _project_library_map(base)
+    search_dirs = list(project_map.values()) + global_pretty
 
     if raw.lower().endswith(".kicad_mod"):
         candidates = [Path(raw)]
@@ -463,6 +467,9 @@ def resolve_footprint(footprint: str, base_dir: str | Path | None = None) -> dic
 
     if ":" in raw:
         library_name, name = raw.split(":", 1)
+        project_dir = project_map.get(library_name)
+        if project_dir and (project_dir / f"{name}.kicad_mod").is_file():
+            return {"lib_path": str(project_dir), "name": name, "lib_id": raw}
         for directory in search_dirs:
             if directory.stem.lower() != library_name.lower():
                 continue

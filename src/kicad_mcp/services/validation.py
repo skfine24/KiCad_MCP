@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from pathlib import Path
 
@@ -25,6 +27,57 @@ def _kicad_version() -> str:
         return kicad_cli._version()
     except Exception:
         return "unknown"
+
+
+def _project_edge_clearance(pcb: Path, fallback: float = 0.5) -> float:
+    """Read the project's copper-to-edge rule when available."""
+    project = pcb.with_suffix(".kicad_pro")
+    if not project.is_file():
+        return fallback
+    try:
+        data = json.loads(project.read_text(encoding="utf-8-sig"))
+        value = (
+            data.get("board", {})
+            .get("design_settings", {})
+            .get("rules", {})
+            .get("min_copper_edge_clearance")
+        )
+        if value is not None:
+            return float(value)
+    except (OSError, ValueError, TypeError):
+        pass
+    return fallback
+
+
+def _classify_parity(entries: list[dict]) -> dict:
+    """Separate real schematic/PCB conflicts from harmless metadata noise."""
+    counts: dict[str, int] = {}
+    for entry in entries or []:
+        kind = str(entry.get("type") or "unknown")
+        descriptions = " ".join(
+            [str(entry.get("description") or "")]
+            + [
+                str(item.get("description") or "")
+                for item in (entry.get("items") or [])
+            ]
+        )
+        if kind == "net_conflict":
+            if "<no net>" in descriptions or "unconnected-" in descriptions:
+                classified = "benign_no_connect"
+            else:
+                match = re.search(r"\(([^)]+)\).*?\(/([^)]+)\)", descriptions)
+                if match and match.group(1).lstrip("/") == match.group(2).lstrip("/"):
+                    classified = "benign_net_prefix"
+                else:
+                    classified = "net_conflict"
+        elif kind == "footprint_symbol_mismatch":
+            classified = "metadata"
+        elif kind == "extra_footprint":
+            classified = "mechanical_or_pad_only"
+        else:
+            classified = kind
+        counts[classified] = counts.get(classified, 0) + 1
+    return counts
 
 
 def cached_drc(
@@ -60,16 +113,33 @@ def board_validate(
     pcb: Path,
     schematic: Path | None = None,
     include_items: bool = False,
-    min_edge_clearance_mm: float = 0.5,
+    min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
 ) -> dict:
     started = time.perf_counter()
+    if min_edge_clearance_mm is None:
+        min_edge_clearance_mm = _project_edge_clearance(pcb)
     drc = cached_drc(
         pcb,
         schematic,
         include_items,
         200 if include_items else None,
     )
+    drc_errors = int((drc.get("counts") or {}).get("error") or 0)
+    # Error items are required for actionable short/clearance fixes; fetch them
+    # even when the caller did not request the full warning item list.
+    if drc_errors and not include_items:
+        drc = cached_drc(pcb, schematic, True, 200)
+    drc_error_items = [
+        {
+            "type": violation.get("type"),
+            "description": violation.get("description"),
+            "nets": violation.get("nets") or [],
+            "items": violation.get("items") or [],
+        }
+        for violation in (drc.get("violations") or [])
+        if str(violation.get("severity")) == "error"
+    ]
     bundle = pcbnew_bundle.run_bundle(
         pcb,
         min_edge_clearance_mm=min_edge_clearance_mm,
@@ -135,6 +205,7 @@ def board_validate(
         "duplicate_tracks": duplicates_raw.get("summary"),
     }
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
+    parity_classification = _classify_parity(drc.get("schematic_parity") or [])
     ok = drc_errors == 0 and bool(bundle.get("ok"))
     metrics.record(
         "service",
@@ -146,6 +217,8 @@ def board_validate(
         "ok": ok,
         "summary": summary,
         "drc": drc,
+        "drc_error_items": drc_error_items,
+        "parity_classification": parity_classification,
         "mechanical": {
             "ok": "error" not in mech_raw,
             "summary": mech_summary,
@@ -156,12 +229,17 @@ def board_validate(
             "summary": silk_summary,
             "raw": silk_raw,
         },
-        "gnd_islands": {"ok": "error" not in islands_raw, "result": islands_raw},
+        "gnd_islands": {
+            "ok": "error" not in islands_raw,
+            "result": islands_raw,
+            "note": "island grouping is approximate; confirm isolated groups in the KiCad zone inspector",
+        },
         "copper_slivers": slivers,
         "keepout": keepout,
         "duplicate_tracks": {
             "ok": "error" not in duplicates_raw,
             "result": duplicates_raw,
+            "note": "via connectivity ignores zone connections; isolated_via_count may include zone-stitching vias",
         },
     }
 

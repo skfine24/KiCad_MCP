@@ -28,6 +28,41 @@ def _new_uuid() -> str:
     return str(uuid.uuid4())
 
 
+def _at_xy(node: list):
+    """Return the ``(x, y)`` placement of a schematic node, if present."""
+    at = sexpr.get_first(node, "at")
+    if at and len(at) >= 3:
+        return float(at[1]), float(at[2])
+    return None
+
+
+def _get_attribute(symbol: list, name: str):
+    for child in symbol:
+        if isinstance(child, list) and len(child) >= 2 and child[0] == name:
+            return child
+    return None
+
+
+def _as_bool(value, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("no", "false", "0", "")
+
+
+def _set_attribute(symbol: list, name: str, value) -> list:
+    value = _as_bool(value, default=True)
+    child = _get_attribute(symbol, name)
+    text = "yes" if value else "no"
+    if child is None:
+        child = [name, text]
+        symbol.append(child)
+    else:
+        child[1] = text
+    return child
+
+
 def _load(path: str | Path) -> tuple[Path, list]:
     sch = paths.normalize_path(path)
     if not sch.is_file():
@@ -482,6 +517,9 @@ def _add_symbol_node(
     mirror: str | None = None,
     footprint: str | None = None,
     dnp: bool = False,
+    in_bom: bool = True,
+    on_board: bool = True,
+    exclude_from_sim: bool = False,
     sch_path: str | Path | None = None,
 ) -> dict:
     """Insert a symbol instance into the parsed tree and return its metadata."""
@@ -529,9 +567,9 @@ def _add_symbol_node(
     instance.extend(
         [
             ["unit", str(int(unit))],
-            ["exclude_from_sim", "no"],
-            ["in_bom", "yes"],
-            ["on_board", "yes"],
+            ["exclude_from_sim", "yes" if exclude_from_sim else "no"],
+            ["in_bom", "yes" if in_bom else "no"],
+            ["on_board", "yes" if on_board else "no"],
             ["dnp", "yes" if dnp else "no"],
             ["uuid", _q(token)],
             [
@@ -616,6 +654,9 @@ def sch_add_symbol(
     mirror: str | None = None,
     footprint: str | None = None,
     dnp: bool = False,
+    in_bom: bool = True,
+    on_board: bool = True,
+    exclude_from_sim: bool = False,
     backup: bool = True,
     dry_run: bool = False,
     expected_revision: str | None = None,
@@ -624,7 +665,8 @@ def sch_add_symbol(
     info = _add_symbol_node(
         tree, lib_id, ref, value, x, y,
         rotation=rotation, unit=unit, mirror=mirror,
-        footprint=footprint, dnp=dnp, sch_path=sch_path,
+        footprint=footprint, dnp=dnp, in_bom=in_bom, on_board=on_board,
+        exclude_from_sim=exclude_from_sim, sch_path=sch_path,
     )
     result = _save(sch, tree, backup, dry_run, expected_revision)
     result.update(info)
@@ -702,7 +744,10 @@ def sch_batch(
                 unit=int(op.get("unit", 1)),
                 mirror=op.get("mirror"),
                 footprint=op.get("footprint"),
-                dnp=bool(op.get("dnp", False)),
+                dnp=_as_bool(op.get("dnp"), False),
+                in_bom=_as_bool(op.get("in_bom"), True),
+                on_board=_as_bool(op.get("on_board"), True),
+                exclude_from_sim=_as_bool(op.get("exclude_from_sim"), False),
                 sch_path=sch_path,
             )
             applied.append({"kind": kind, **info})
@@ -794,6 +839,14 @@ def sch_batch(
             for name, value in properties.items():
                 _set_property(symbol, str(name), str(value))
             applied.append({"kind": kind, "ref": op["ref"], "properties": sorted(str(n) for n in properties)})
+        elif kind == "set_symbol_attribute":
+            symbol = _find_symbol(tree, str(op["ref"]))
+            name = str(op["name"])
+            if name not in ("exclude_from_sim", "in_bom", "on_board", "dnp"):
+                raise ValueError(f"unsupported symbol attribute: {name}")
+            _set_attribute(symbol, name, op.get("value", True))
+            applied.append({"kind": kind, "ref": op["ref"], "attribute": name,
+                            "value": _as_bool(op.get("value"), True)})
         elif kind == "add_property":
             symbol = _find_symbol(tree, str(op["ref"]))
             name = str(op["name"])
@@ -847,23 +900,69 @@ def sch_batch(
             if not moved:
                 raise ValueError(f"label_not_found: {target_uuid}")
             applied.append({"kind": kind, "uuid": target_uuid, "pos_mm": [op["x"], op["y"]]})
+        elif kind == "set_label_type":
+            target_uuid = op.get("uuid")
+            text = str(op["text"]) if "text" in op else None
+            near = op.get("near_mm")
+            tol = float(op.get("tolerance_mm", 0.5))
+            label_kind = str(op.get("label_kind", op.get("label_type", "global")))
+            tag = _KIND_TAGS.get(label_kind)
+            if tag is None:
+                raise ValueError(f"unsupported label kind: {label_kind}")
+            shape = str(op.get("shape", "bidirectional"))
+            changed = 0
+            for node in [*sexpr.get_all(tree, "global_label"),
+                         *sexpr.get_all(tree, "label"),
+                         *sexpr.get_all(tree, "hierarchical_label")]:
+                uuid_node = sexpr.get_first(node, "uuid")
+                if target_uuid is not None:
+                    if not uuid_node or len(uuid_node) < 2 or str(uuid_node[1]) != str(target_uuid):
+                        continue
+                else:
+                    name = None
+                    if len(node) > 1 and not isinstance(node[1], list):
+                        name = str(node[1])
+                    if name != text:
+                        continue
+                    if near is not None:
+                        at = _at_xy(node)
+                        if not at or math.hypot(at[0] - near[0], at[1] - near[1]) > tol:
+                            continue
+                node[0] = tag
+                for child in list(node):
+                    if isinstance(child, list) and child and child[0] == "shape":
+                        node.remove(child)
+                if tag in ("global_label", "hierarchical_label"):
+                    node.insert(2, ["shape", shape])
+                changed = 1
+                break
+            if not changed:
+                raise ValueError(f"label_not_found: {target_uuid or text}")
+            applied.append({"kind": kind, "uuid": target_uuid, "text": text,
+                            "label_kind": label_kind, "shape": shape})
         elif kind == "delete_label":
-            text = str(op["text"])
+            target_uuid = op.get("uuid")
+            text = str(op["text"]) if "text" in op else None
             near = op.get("near_mm")
             tol = float(op.get("tolerance_mm", 0.5))
             removed = 0
             for node in [*sexpr.get_all(tree, "global_label"),
                          *sexpr.get_all(tree, "label"),
                          *sexpr.get_all(tree, "hierarchical_label")]:
-                name = None
-                if len(node) > 1 and not isinstance(node[1], list):
-                    name = str(node[1])
-                if name != text:
-                    continue
-                if near is not None:
-                    at = _at_xy(node)
-                    if not at or math.hypot(at[0] - near[0], at[1] - near[1]) > tol:
+                uuid_node = sexpr.get_first(node, "uuid")
+                if target_uuid is not None:
+                    if not uuid_node or len(uuid_node) < 2 or str(uuid_node[1]) != str(target_uuid):
                         continue
+                else:
+                    name = None
+                    if len(node) > 1 and not isinstance(node[1], list):
+                        name = str(node[1])
+                    if name != text:
+                        continue
+                    if near is not None:
+                        at = _at_xy(node)
+                        if not at or math.hypot(at[0] - near[0], at[1] - near[1]) > tol:
+                            continue
                 parent = _find_parent(tree, node)
                 if parent is not None:
                     sexpr.remove_child(parent, node)
@@ -871,8 +970,8 @@ def sch_batch(
                     if not op.get("all", False):
                         break
             if removed == 0:
-                raise ValueError(f"label_not_found: {text}")
-            applied.append({"kind": kind, "text": text, "removed": removed})
+                raise ValueError(f"label_not_found: {target_uuid or text}")
+            applied.append({"kind": kind, "uuid": target_uuid, "text": text, "removed": removed})
         elif kind == "set_title_block":
             title = sexpr.get_first(tree, "title_block")
             if title is None:

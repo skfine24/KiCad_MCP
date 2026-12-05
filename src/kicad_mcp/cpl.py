@@ -92,6 +92,11 @@ POSITION_FIELDS = ["FT Position Offset", "Position Offset", "PosOffset"]
 
 LCSC_RE = re.compile(r"^C\d+$", re.IGNORECASE)
 
+
+def _normalize_net(name) -> str:
+    """Compare PCB and schematic net names without the sheet-path prefix."""
+    return str(name or "").lstrip("/")
+
 # Footprints that carry a pin-1 / polarity orientation.  The audit reports
 # every match; polarized parts (diode/LED/capacitor) are the ones that must be
 # checked in the assembly preview when the rotation DB has no entry.
@@ -516,10 +521,30 @@ def _format_number(value: float, digits: int = 4) -> str:
 def load_rotation_map(path: str | Path | None) -> list[tuple[str, float]]:
     if not path:
         return []
-    data = json.loads(paths.normalize_path(path).read_text(encoding="utf-8"))
+    data = json.loads(paths.normalize_path(path).read_text(encoding="utf-8-sig"))
     if isinstance(data, dict):
         return [(str(k), float(v)) for k, v in data.items()]
     return [(str(item[0]), float(item[1])) for item in data]
+
+
+ROTATION_OVERRIDE_NAMES = ("rotation_overrides.json", ".kicad_mcp_rotation.json")
+
+
+def default_rotation_map(pcb_path: str | Path) -> Path | None:
+    """Find a project-level rotation override next to the PCB.
+
+    The file is a JSON object mapping footprint-name regexes to rotation
+    offsets, for example ``{"^USB_C_Receptacle_HRO_TYPE-C-31-M-12": 0}``.
+    It is prepended to ``ROTATION_DB`` so a board-specific correction wins
+    over the vendor default without editing the global database.
+    """
+    pcb = paths.normalize_path(pcb_path)
+    candidates = [pcb.parent / name for name in ROTATION_OVERRIDE_NAMES]
+    candidates.append(pcb.with_suffix(".rotation.json"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 _REF_RANGE = re.compile(r"^([A-Za-z_]+)(\d+)-([A-Za-z_]+)?(\d+)$")
@@ -667,7 +692,10 @@ def _audit_polarity(
         sch_pin1 = schematic.get("1", {})
         sch_pin1_net = sch_pin1.get("net")
         sch_pin1_function = sch_pin1.get("pinfunction")
-        pin1_match = sch_pin1_net is None or pad1_net == sch_pin1_net
+        pin1_match = (
+            sch_pin1_net is None
+            or _normalize_net(pad1_net) == _normalize_net(sch_pin1_net)
+        )
         audit.append(
             {
                 "ref": fp.reference,
@@ -910,6 +938,7 @@ def verify_cpl(
     rotation_tolerance_deg: float = 0.1,
     cpl_format: str = "auto",
     units: str = "mm",
+    rotation_map_path: str | Path | None = None,
     strict: bool = False,
 ) -> dict:
     """Verify a CPL file against the PCB, BOM and (optionally) the schematic.
@@ -924,7 +953,7 @@ def verify_cpl(
     pcb = paths.normalize_path(pcb_path)
     board = data["board"]
     aux = data["aux_origin"]
-    db = ROTATION_DB
+    db = load_rotation_map(rotation_map_path) + ROTATION_DB
 
     cpl = _read_cpl(cpl_path, units=units)
     if cpl_format != "auto" and cpl_format != cpl["format"]:

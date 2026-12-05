@@ -18,7 +18,9 @@ from fastmcp.resources import ResourceSecurity
 from . import __version__
 from . import (
     autoroute,
+    geometry,
     kicad_cli,
+    legacy,
     paths,
     pcb_edit,
     sch_edit as sch_edit_lib,
@@ -27,11 +29,14 @@ from .adapters.cache import DEFAULT_CACHE
 from .adapters import metrics
 from .services import autoroute as autoroute_service
 from .services import board as board_service
+from .services import library_sync as library_sync_service
 from .services import manufacturing as manufacturing_service
 from .services import parts as parts_service
 from .services import project as project_service
 from .services import review as review_service
 from .services import schematic as schematic_service
+from .services import stackup as stackup_service
+from .services import thermal as thermal_service
 from .services import validation as validation_service
 from .services import diff as diff_service
 from .services import power as power_service
@@ -50,7 +55,7 @@ WRITE = {
 }
 READ_ONLY_NET = {**READ_ONLY, "openWorldHint": True}
 
-CORE_TOOL_COUNT = 26
+CORE_TOOL_COUNT = 33
 _CACHE = DEFAULT_CACHE
 
 mcp = FastMCP(
@@ -111,34 +116,7 @@ def system_capabilities() -> dict:
     return {
         "ok": True,
         "profile": "core",
-        "tools": [
-            "system_info",
-            "system_capabilities",
-            "project_describe",
-            "board_describe",
-            "board_footprint",
-            "board_net",
-            "board_tracks",
-            "board_edit",
-            "board_validate",
-            "render_pcb",
-            "sch_describe",
-            "sch_component",
-            "sch_edit",
-            "sch_validate",
-            "manufacturing_build",
-            "manufacturing_verify",
-            "manufacturing_release",
-            "autoroute_plan",
-            "autoroute_run",
-            "autoroute_compare",
-            "review_run",
-            "project_diff",
-            "parts_search",
-            "parts_bom",
-            "power_analyze",
-            "drc_fix_plan",
-        ],
+        "tools": list(legacy.CORE_TOOLS),
         "resources": [
             "kicad://project/{path}",
             "kicad://board/{path}",
@@ -266,7 +244,7 @@ def board_validate(
     pcb_path: str,
     schematic_path: str | None = None,
     include_items: bool = False,
-    min_edge_clearance_mm: float = 0.5,
+    min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
 ) -> dict:
     """Run DRC, mechanical, silk, GND-island, sliver, keepout and duplicate checks."""
@@ -276,6 +254,96 @@ def board_validate(
         include_items=include_items,
         min_edge_clearance_mm=min_edge_clearance_mm,
         gnd_net=gnd_net,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_free_area(
+    pcb_path: str,
+    width_mm: float,
+    height_mm: float,
+    layer: str = "F.Cu",
+    clearance_mm: float = 0.2,
+    edge_clearance_mm: float | None = None,
+    step_mm: float = 0.5,
+    x_range: list[float] | None = None,
+    y_range: list[float] | None = None,
+    limit: int = 20,
+) -> dict:
+    """Find rectangular free areas on one layer (pads, tracks, vias, courtyards, keepouts)."""
+    return geometry.find_free_area(
+        _resolve(pcb_path),
+        width_mm=width_mm,
+        height_mm=height_mm,
+        layer=layer,
+        clearance_mm=clearance_mm,
+        edge_clearance_mm=edge_clearance_mm,
+        step_mm=step_mm,
+        x_range=x_range,
+        y_range=y_range,
+        limit=limit,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_via(
+    pcb_path: str,
+    net: str,
+    x_range: list[float],
+    y_range: list[float],
+    diameter_mm: float = 0.6,
+    drill_mm: float = 0.3,
+    clearance_mm: float = 0.2,
+    hole_clearance_mm: float = 0.2,
+    edge_clearance_mm: float | None = None,
+    step_mm: float = 0.5,
+    near_mm: list[float] | None = None,
+    limit: int = 20,
+) -> dict:
+    """Find legal through-via positions for a net inside a region."""
+    return geometry.find_via(
+        _resolve(pcb_path),
+        net=net,
+        x_range=x_range,
+        y_range=y_range,
+        diameter_mm=diameter_mm,
+        drill_mm=drill_mm,
+        clearance_mm=clearance_mm,
+        hole_clearance_mm=hole_clearance_mm,
+        edge_clearance_mm=edge_clearance_mm,
+        step_mm=step_mm,
+        near_mm=near_mm,
+        limit=limit,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def find_route(
+    pcb_path: str,
+    net: str,
+    layer: str,
+    start_mm: list[float],
+    end_mm: list[float],
+    width_mm: float = 0.15,
+    clearance_mm: float = 0.2,
+    edge_clearance_mm: float | None = None,
+    grid_mm: float = 0.5,
+    margin_mm: float = 5.0,
+    max_nodes: int = 20000,
+) -> dict:
+    """Find a legal single-layer track path between two points."""
+    return geometry.find_route(
+        _resolve(pcb_path),
+        net=net,
+        layer=layer,
+        start_mm=start_mm,
+        end_mm=end_mm,
+        width_mm=width_mm,
+        clearance_mm=clearance_mm,
+        edge_clearance_mm=edge_clearance_mm,
+        grid_mm=grid_mm,
+        margin_mm=margin_mm,
+        max_nodes=max_nodes,
     )
 
 
@@ -367,6 +435,23 @@ def manufacturing_verify(
         manifest_path=_resolve(manifest_path) if manifest_path else None,
         cpl_path=_resolve(cpl_path) if cpl_path else None,
         bom_path=_resolve(bom_path) if bom_path else None,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+@metrics.track("manufacturing_repack")
+def manufacturing_repack(
+    pcb_path: str,
+    output_dir: str,
+    manifest_path: str | None = None,
+    confirm: bool = False,
+) -> dict:
+    """Refresh manifest hashes and the manufacturing zip after manual edits."""
+    _require_confirm(confirm, "manufacturing_repack")
+    return manufacturing_service.repack(
+        _resolve(pcb_path),
+        _resolve(output_dir),
+        manifest_path=_resolve(manifest_path) if manifest_path else None,
     )
 
 
@@ -558,17 +643,92 @@ def power_analyze(
     requirements: list[dict],
     default_copper_oz: float = 1.0,
     default_temp_rise_c: float = 10.0,
+    include_zones: bool = True,
+    via_plating_um: float = 25.0,
 ) -> dict:
     """IPC-2221 width/voltage-drop check for power nets.
 
     Each requirement is ``{net, current_a, copper_oz?, temp_rise_c?,
-    max_drop_mv?, external?}``.
+    max_drop_mv?, external?}``.  With ``include_zones`` the zone pour's
+    ``min_thickness`` is used as the width bottleneck and via-barrel ampacity
+    is reported.
     """
     return power_service.analyze_power(
         _resolve(pcb_path),
         requirements,
         default_copper_oz=default_copper_oz,
         default_temp_rise_c=default_temp_rise_c,
+        include_zones=include_zones,
+        via_plating_um=via_plating_um,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def stackup_analyze(
+    pcb_path: str,
+    targets: list[dict] | None = None,
+    default_er: float = 4.5,
+    tolerance_pct: float = 10.0,
+) -> dict:
+    """Estimate microstrip/stripline impedance from the board stackup.
+
+    Each target is ``{net, layer, target_ohm, width_mm?, gap_mm?,
+    differential?, tolerance_pct?}``.  Without ``width_mm`` the actual track
+    widths on the net/layer are measured.
+    """
+    return stackup_service.analyze_stackup(
+        _resolve(pcb_path),
+        targets=targets,
+        default_er=default_er,
+        tolerance_pct=tolerance_pct,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def thermal_via_analyze(
+    pcb_path: str,
+    ref: str,
+    pad: str | None = None,
+    target_theta_c_per_w: float | None = None,
+    plating_um: float = 25.0,
+    search_margin_mm: float = 0.5,
+) -> dict:
+    """Inspect vias in/near a footprint pad and estimate the thermal path.
+
+    ``pad`` defaults to the largest pad on the footprint.  The estimate is
+    plated-barrel conduction only (no spreading/dielectric/convection).
+    """
+    return thermal_service.analyze_thermal_via(
+        _resolve(pcb_path),
+        ref=ref,
+        pad=pad,
+        target_theta_c_per_w=target_theta_c_per_w,
+        plating_um=plating_um,
+        search_margin_mm=search_margin_mm,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def library_sync(
+    pcb_path: str,
+    refs: list[str] | None = None,
+    check_pads: bool = True,
+    check_attr: bool = True,
+    check_models: bool = True,
+    include_details: bool = False,
+) -> dict:
+    """Compare board footprints with their library definitions.
+
+    Checks pad count/numbers/types/shapes/sizes/layers, SMD/through-hole
+    flags and 3D model references.  Board-level overrides are ignored.
+    """
+    return library_sync_service.library_sync(
+        _resolve(pcb_path),
+        refs=refs,
+        check_pads=check_pads,
+        check_attr=check_attr,
+        check_models=check_models,
+        include_details=include_details,
     )
 
 

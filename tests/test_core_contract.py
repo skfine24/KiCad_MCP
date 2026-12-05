@@ -24,10 +24,10 @@ def test_system_contract():
     ):
         assert key in info
     assert info["profile"] == "core"
-    assert info["tool_count"] == 26
+    assert info["tool_count"] == 33
 
     caps = core_server.system_capabilities()
-    assert len(caps["tools"]) == 26
+    assert len(caps["tools"]) == 33
     assert len(caps["resources"]) == 8
     assert len(caps["prompts"]) == 4
 

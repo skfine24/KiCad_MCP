@@ -121,7 +121,7 @@ def _netclasses(pcb_path: Path) -> list[dict]:
     try:
         import json
 
-        data = json.loads(pro_path.read_text(encoding="utf-8"))
+        data = json.loads(pro_path.read_text(encoding="utf-8-sig"))
     except Exception:
         return []
     classes = data.get("net_settings", {}).get("classes", []) or []

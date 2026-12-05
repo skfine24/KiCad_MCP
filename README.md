@@ -10,10 +10,49 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.11** ??extends the core profile with revision caching,
-project diff, parts search/BOM, IPC-2221 power analysis and a DRC fix plan.
-Core: 26 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
-remains available.
+Current release: **v0.9.12** extends the core profile with design-iteration
+fixes, geometry search and zone-aware power, stackup, thermal-via and library
+analysis. Core: 33 tools, 8 resource templates, 4 prompts; full 139-tool legacy
+profile remains available.
+
+## What's new in v0.9.12
+
+- **Schematic editing**: fixed `_at_xy` in `delete_no_connect`/`delete_label`;
+  `delete_label` accepts a UUID or text+near; added `set_label_type` and
+  `set_symbol_attribute`; `add_symbol` accepts `in_bom`, `on_board`,
+  `exclude_from_sim` and `dnp`.
+- **Board queries/validation**: `board_tracks` layer filtering works with
+  `F.Cu`/`B.Cu`/inner layers; `board_validate` returns `drc_error_items`,
+  classifies parity findings (`benign_net_prefix`, `benign_no_connect`,
+  `metadata`, `mechanical_or_pad_only`) and reads
+  `min_copper_edge_clearance` from the project file.
+- **Board editing**: `place_footprint` resolves `Library:Footprint` through
+  the project `fp-lib-table` and returns pad positions/nets;
+  `move_footprint` returns pads; `add_tracks`/`add_via` accept
+  `create_net=True`.
+- **Geometry search**: new read-only `find_free_area`, `find_via` and
+  `find_route` tools for placement, via and single-layer route candidates,
+  with all-layer clearance, hole-clearance and keepout checks.
+- **Power analysis**: `power_analyze` is zone-aware (per-layer filled area,
+  equivalent width, min thickness) and estimates via-barrel ampacity; zone
+  nets skip the track-only drop check.
+- **Stackup/impedance**: new `stackup_analyze` reports IPC-2141
+  microstrip/stripline impedance per copper layer, width tables and suggested
+  widths for single-ended and differential targets.
+- **Thermal vias**: new `thermal_via_analyze` finds same-net vias in/near a
+  pad and estimates plated-barrel thermal resistance and required via count.
+- **Library sync**: new `library_sync` compares board footprints with library
+  definitions (pads, layers, SMD/THT flags), mirrors bottom-side pad layers
+  and resolves project library nicknames through `fp-lib-table`.
+- **Manufacturing**: project-level `rotation_overrides.json` is used by
+  build/verify; `.bak` files are excluded from manifests/zips; new
+  `manufacturing_repack` refreshes hashes and zip after manual CPL/BOM edits.
+- **CPL**: polarity audit normalizes leading `/` net prefixes (removes
+  Q6/Q7/Q9/Q10 false positives).
+- **Fixes**: UTF-8 BOM `.kicad_pro` files are read correctly (netclasses);
+  GND island/via metrics are marked approximate.
+- **Core surface**: 33 tools, 8 resources, 4 prompts; full 139-tool profile
+  remains available.
 
 ## What's new in v0.9.11
 
@@ -103,7 +142,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12",
           "kicad-mcp"
         ]
       }
@@ -114,7 +153,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.7` to track the latest commits.
+instead of `@v0.9.12` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -128,14 +167,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.7"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12"
 ```
 
 ### Local development
@@ -273,18 +312,18 @@ committed.
 ## Core profile (recommended for agents)
 
 Set `KICAD_MCP_PROFILE=core` to expose a compact, capability-oriented surface
-(26 tools) instead of the full 139-tool legacy profile. The full profile remains
+(33 tools) instead of the full 139-tool legacy profile. The full profile remains
 available for compatibility.
 
 | Area | Tools |
 |---|---|
 | System | `system_info`, `system_capabilities` |
 | Project | `project_describe`, `project_diff` |
-| Board | `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `board_edit`, `board_validate`, `render_pcb` |
+| Board | `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `board_edit`, `board_validate`, `find_free_area`, `find_via`, `find_route`, `render_pcb` |
 | Schematic | `sch_describe`, `sch_component`, `sch_edit`, `sch_validate` |
-| Manufacturing | `manufacturing_build`, `manufacturing_verify`, `manufacturing_release` |
+| Manufacturing | `manufacturing_build`, `manufacturing_verify`, `manufacturing_repack`, `manufacturing_release` |
 | Autoroute | `autoroute_plan`, `autoroute_run`, `autoroute_compare` |
-| Power | `power_analyze` |
+| Analysis | `power_analyze`, `stackup_analyze`, `thermal_via_analyze`, `library_sync` |
 | Parts | `parts_search`, `parts_bom` |
 | Review | `review_run`, `drc_fix_plan` |
 
@@ -317,7 +356,7 @@ duplicate-track checks; `sch_validate` combines ERC and connectivity;
 
 ## Profile policy
 
-- **core** (`KICAD_MCP_PROFILE=core`, default): 26 capability tools, 8 resources,
+- **core** (`KICAD_MCP_PROFILE=core`, default): 33 capability tools, 8 resources,
   4 prompts. New work should use this surface.
 - **full** (`KICAD_MCP_PROFILE=full`, legacy): 139 tools retained for
   compatibility. It receives no new tools; duplicate/legacy names remain until a
@@ -396,7 +435,7 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 118 unit tests (core profile + contracts + EN4 golden + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_EN4_DIR to include the EN4 golden tests
+uv run --with pytest pytest -q            # 123 unit tests (core profile + contracts + EN4 golden + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_EN4_DIR to include the EN4 golden tests
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
 python tests/stdio_test.py                # MCP stdio handshake, tools/list (139), sample calls
 python scripts/ci_check.py                # CI subset: compile, release metadata, skills, encoding/metrics

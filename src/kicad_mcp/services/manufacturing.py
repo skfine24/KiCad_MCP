@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 from .. import cpl, manufacturing, paths
@@ -38,8 +40,11 @@ def build(
     zip_path = out / f"{pcb.stem}-manufacturing.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
         for file in out.rglob("*"):
-            if file.is_file() and file != zip_path:
-                archive.write(file, file.relative_to(out))
+            if not file.is_file() or file == zip_path:
+                continue
+            if file.name.endswith(".bak") or ".bak." in file.name:
+                continue
+            archive.write(file, file.relative_to(out))
     result["zip"] = str(zip_path)
     metrics.record(
         "service",
@@ -70,9 +75,62 @@ def verify(
             paths.normalize_path(cpl_path),
             paths.normalize_path(bom_path),
             paths.normalize_path(schematic_path) if schematic_path else None,
+            rotation_map_path=cpl.default_rotation_map(pcb),
         )
     ok = bool(mfg.get("ok")) and (cpl_result is None or bool(cpl_result.get("ok")))
     return {"ok": ok, "manufacturing": mfg, "cpl": cpl_result}
+
+
+def repack(
+    pcb_path: str | Path,
+    output_dir: str | Path,
+    manifest_path: str | Path | None = None,
+) -> dict:
+    """Refresh manifest hashes and the manufacturing zip after manual edits.
+
+    Use this after correcting a CPL rotation or replacing a BOM by hand so the
+    manifest no longer reports stale hashes and the zip contains the corrected
+    files.  Backup files (``*.bak``) are excluded from both.
+    """
+    pcb = paths.normalize_path(pcb_path)
+    out = paths.normalize_path(output_dir)
+    manifest_file = (
+        paths.normalize_path(manifest_path)
+        if manifest_path
+        else out / "manifest.json"
+    )
+    if not manifest_file.is_file():
+        raise FileNotFoundError(f"manifest not found: {manifest_file}")
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    files = [
+        entry
+        for entry in manufacturing._collect_files(
+            out, exclude={"manifest.json"}
+        )
+        if not entry["path"].endswith("-manufacturing.zip")
+    ]
+    manifest["files"] = files
+    manifest["generated_at"] = datetime.now().isoformat(timespec="seconds")
+    manifest["checks"] = manufacturing._gerber_check(
+        out, manifest.get("layers") or []
+    )
+    paths.atomic_write_text(
+        manifest_file, json.dumps(manifest, indent=2, ensure_ascii=False)
+    )
+    zip_path = out / f"{pcb.stem}-manufacturing.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for file in out.rglob("*"):
+            if not file.is_file() or file == zip_path:
+                continue
+            if file.name.endswith(".bak") or ".bak." in file.name:
+                continue
+            archive.write(file, file.relative_to(out))
+    return {
+        "ok": True,
+        "manifest_path": str(manifest_file),
+        "zip": str(zip_path),
+        "files": files,
+    }
 
 
 def release(

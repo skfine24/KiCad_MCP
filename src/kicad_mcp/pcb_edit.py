@@ -11,6 +11,7 @@ Always pass an explicit layer for vias (t.GetWidth(pcbnew.F_Cu)).
 """
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -169,6 +170,21 @@ try:
             return str(layer)
 
     def layer_id(name):
+        # LSET.Contains expects a PCB_LAYER_ID enum, not a plain integer.
+        mapping = {
+            "F.Cu": pcbnew.F_Cu, "B.Cu": pcbnew.B_Cu,
+            "In1.Cu": pcbnew.In1_Cu, "In2.Cu": pcbnew.In2_Cu,
+            "In3.Cu": getattr(pcbnew, "In3_Cu", None),
+            "In4.Cu": getattr(pcbnew, "In4_Cu", None),
+            "F.SilkS": pcbnew.F_SilkS, "B.SilkS": pcbnew.B_SilkS,
+            "F.Mask": pcbnew.F_Mask, "B.Mask": pcbnew.B_Mask,
+            "F.Paste": pcbnew.F_Paste, "B.Paste": pcbnew.B_Paste,
+            "Edge.Cuts": pcbnew.Edge_Cuts,
+            "F.CrtYd": pcbnew.F_CrtYd, "B.CrtYd": pcbnew.B_CrtYd,
+            "F.Fab": pcbnew.F_Fab, "B.Fab": pcbnew.B_Fab,
+        }
+        if name in mapping and mapping[name] is not None:
+            return mapping[name]
         try:
             return pcbnew.GetLayer(name)
         except Exception:
@@ -738,6 +754,53 @@ def layer_set(names):
     return result
 
 
+def pad_type(pad):
+    attr = pad.GetAttribute()
+    names = {
+        getattr(pcbnew, "PAD_ATTRIB_PTH", -1): "through_hole",
+        getattr(pcbnew, "PAD_ATTRIB_SMD", -1): "smd",
+        getattr(pcbnew, "PAD_ATTRIB_NPTH", -1): "npth",
+        getattr(pcbnew, "PAD_ATTRIB_CONN", -1): "conn",
+    }
+    return names.get(attr, str(attr))
+
+
+def zone_conn(pad):
+    mode = pad.GetLocalZoneConnection()
+    names = {
+        getattr(pcbnew, "ZONE_CONNECTION_INHERITED", -1): "inherited",
+        getattr(pcbnew, "ZONE_CONNECTION_NONE", -1): "none",
+        getattr(pcbnew, "ZONE_CONNECTION_THERMAL", -1): "thermal",
+        getattr(pcbnew, "ZONE_CONNECTION_FULL", -1): "full",
+    }
+    return names.get(mode, str(mode))
+
+
+def pad_dict(pad):
+    pos = pad.GetPosition()
+    sz = pad.GetSize()
+    drill = pad.GetDrillSize()
+    bb = pad.GetBoundingBox()
+    layers = [layer_name(l) for l in pad.GetLayerSet().Seq()]
+    try:
+        pin_function = pad.GetPinFunction() or ""
+    except Exception:
+        pin_function = ""
+    return {
+        "number": str(pad.GetNumber()),
+        "net": pad.GetNetname(),
+        "type": pad_type(pad),
+        "position_mm": [round(pos.x / MM, 4), round(pos.y / MM, 4)],
+        "size_mm": [round(sz.x / MM, 4), round(sz.y / MM, 4)],
+        "drill_mm": [round(drill.x / MM, 4), round(drill.y / MM, 4)],
+        "layers": layers,
+        "zone_connection": zone_conn(pad),
+        "pin_function": pin_function,
+        "bbox_mm": [round(bb.GetLeft() / MM, 4), round(bb.GetTop() / MM, 4),
+                    round(bb.GetRight() / MM, 4), round(bb.GetBottom() / MM, 4)],
+    }
+
+
 _NEW_NETS = {}
 
 def _net_candidates(name):
@@ -812,7 +875,7 @@ def poly_from_points(points):
 def apply(op):
     kind = op["kind"]
     if kind == "add_tracks":
-        net = find_net_strict(op["net"])
+        net = find_net(op["net"]) if op.get("create_net") else find_net_strict(op["net"])
         lid = layer_id(op["layer"])
         points = op["points"]
         if len(points) < 2:
@@ -835,7 +898,7 @@ def apply(op):
             uuids.append(track.m_Uuid.AsString())
         return {"added_segments": len(uuids), "uuids": uuids, "net": net.GetNetname()}
     if kind == "add_via":
-        net = find_net_strict(op["net"])
+        net = find_net(op["net"]) if op.get("create_net") else find_net_strict(op["net"])
         via = pcbnew.PCB_VIA(board)
         via.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
         via.SetWidth(mm(op.get("diameter", 0.6)))
@@ -1031,7 +1094,8 @@ def apply(op):
                 fp.Flip(pos, False)
             else:
                 fp.SetLayer(target_layer)
-        return {"reference": str(op["reference"]), "footprint": fpid, "pads": pad_count,
+        return {"reference": str(op["reference"]), "footprint": fpid,
+                "pad_count": pad_count, "pads": [pad_dict(pad) for pad in fp.Pads()],
                 "layer": pcbnew.LayerName(target_layer)}
     if kind == "delete_footprint":
         fp = find_fp(op["ref"])
@@ -1200,6 +1264,7 @@ def apply(op):
             "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
             "orientation_deg": round(fp.GetOrientationDegrees(), 4),
             "layer": layer_name(fp.GetLayer()),
+            "pads": [pad_dict(pad) for pad in fp.Pads()],
         }
     if kind == "set_via_size":
         uuids = set(op.get("uuids") or [])
@@ -2115,6 +2180,48 @@ def resolve_footprint(footprint: str, base_dir: str | Path | None = None) -> dic
     return library.resolve_footprint(footprint, base_dir=base_dir)
 
 
+def _lookup_fp_lib(table_path: Path, nickname: str) -> str | None:
+    text = table_path.read_text(encoding="utf-8", errors="replace")
+    pattern = re.compile(
+        r'\(lib\s+\(name\s+"([^"]+)"\).*?\(uri\s+"([^"]+)"\)',
+        re.S,
+    )
+    for match in pattern.finditer(text):
+        if match.group(1) == nickname:
+            return match.group(2)
+    return None
+
+
+def _resolve_footprint_op(op: dict, pcb: Path) -> dict:
+    """Resolve ``lib_id`` through the project fp-lib-table when possible."""
+    if op.get("kind") != "place_footprint":
+        return op
+    if op.get("lib_path") and op.get("name"):
+        return op
+    lib_id = str(op.get("lib_id") or "")
+    if ":" not in lib_id:
+        raise ValueError(
+            "place_footprint needs lib_id 'Library:Footprint' or lib_path+name"
+        )
+    nickname, name = lib_id.split(":", 1)
+    for parent in [pcb.parent, *pcb.parent.parents]:
+        table = parent / "fp-lib-table"
+        if not table.is_file():
+            continue
+        uri = _lookup_fp_lib(table, nickname)
+        if uri:
+            expanded = uri.replace("${KIPRJMOD}", str(parent)).replace(
+                "$(KIPRJMOD)", str(parent)
+            )
+            resolved = dict(op)
+            resolved["lib_path"] = expanded
+            resolved["name"] = name
+            return resolved
+    raise ValueError(
+        f"footprint library not found in project fp-lib-table: {nickname}"
+    )
+
+
 def pcb_batch(
     pcb_path: str | Path,
     operations: list[dict],
@@ -2145,7 +2252,9 @@ def pcb_batch(
                 _BATCH_SCRIPT,
                 {
                     "pcb": str(staging),
-                    "operations": operations,
+                    "operations": [
+                        _resolve_footprint_op(op, pcb) for op in operations
+                    ],
                     "dry_run": bool(dry_run),
                     "refill": bool(refill),
                 },

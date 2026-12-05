@@ -508,6 +508,9 @@ def sch_add_symbol(
     mirror: str | None = None,
     footprint: str | None = None,
     dnp: bool = False,
+    in_bom: bool = True,
+    on_board: bool = True,
+    exclude_from_sim: bool = False,
     backup: bool = True,
     dry_run: bool = False,
     expected_revision: str | None = None,
@@ -516,10 +519,13 @@ def sch_add_symbol(
 
     The reply includes ``pins`` with each pin's sheet position so wires and
     labels can be placed without hand-computing the symbol transform.
+    ``in_bom``/``on_board``/``exclude_from_sim``/``dnp`` set the symbol flags
+    for pad-only or mechanical parts.
     """
     return sch_edit.sch_add_symbol(
         _resolve(schematic_path), lib_id, ref, value, x, y,
         rotation=rotation, unit=unit, mirror=mirror, footprint=footprint, dnp=dnp,
+        in_bom=in_bom, on_board=on_board, exclude_from_sim=exclude_from_sim,
         backup=backup, dry_run=dry_run, expected_revision=expected_revision,
     )
 
@@ -545,8 +551,12 @@ def sch_batch(
     """Apply several schematic edits in one load/save.
 
     Operation kinds: add_symbol, add_wire, add_label, add_no_connect,
-    set_value, set_property and set_properties.  Any failing operation aborts
-    the batch before the file is written.
+    delete_no_connect, move_label, delete_label, set_label_type,
+    set_value, set_property, set_properties, set_symbol_attribute,
+    add_property and set_title_block.  ``add_symbol`` accepts ``in_bom``,
+    ``on_board``, ``exclude_from_sim`` and ``dnp`` flags; pad-only symbols can
+    therefore be marked without a text edit.  Any failing operation aborts the
+    batch before the file is written.
     """
     return sch_edit.sch_batch(
         _resolve(schematic_path), operations,
