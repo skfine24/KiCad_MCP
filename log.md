@@ -28,10 +28,11 @@
   - `dist/SHA256SUMS.txt`
 - EN6 PCB/schematic SHAs are unchanged; all new analysis tools are read-only.
 
-## Remaining
+## Release
 
-- Git tag `v0.9.12` and remote publication are release steps outside the
-  package build; run them after review.
+- Tag `v0.9.12` pushed to origin; GitHub release published at
+  https://github.com/skfine24/KiCad_MCP/releases/tag/v0.9.12 with the wheel,
+  sdist and `SHA256SUMS.txt`.
 
 ---
 
