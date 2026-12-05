@@ -250,7 +250,7 @@ every backticked MCP tool name against the live server registry.
 Reference a skill by ID in an OpenCode prompt:
 
 ```text
-@pcb-schematic-review review kicad/drone_esp32_2.kicad_sch
+@pcb-schematic-review review kicad/board.kicad_sch
 @pcb-placement-review check IMU, barometer and connector placement
 @pcb-routing-review review power widths and return paths
 @pcb-manufacturing-review verify Gerber, drill, BOM and CPL

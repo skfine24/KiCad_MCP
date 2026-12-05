@@ -16,3 +16,5 @@ boards/
 .DS_Store
 Thumbs.db
 *.kicad_prl
+# Internal development log; keep local, do not publish
+log.md

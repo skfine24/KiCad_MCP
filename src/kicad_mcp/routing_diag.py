@@ -1,6 +1,6 @@
 """Routing connectivity diagnostics and improvement tools.
 
-Addresses the EN4 routing session findings:
+Addresses the routing-session findings:
 
 - ``validate_routing``: netlist-vs-schematic connectivity self-check with
   coordinates, so agents detect unconnected pins immediately after wiring.

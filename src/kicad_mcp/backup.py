@@ -1,6 +1,6 @@
 """Backup discovery and safe restore for KiCad design files.
 
-Addresses the backup UX finding from the EN4 routing session: after repeated
+Addresses the backup UX finding from a dense routing session: after repeated
 edits multiple ``.bak`` files accumulate and identifying the latest valid
 backup is slow.  ``list_backups`` ranks them with context, ``restore_backup``
 verifies parenthesis balance before restoring.

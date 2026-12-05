@@ -3,7 +3,7 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TOP_LEVEL = ("README.md", "log.md", "pyproject.toml")
+TOP_LEVEL = ("README.md", "pyproject.toml")
 
 
 def _iter_files():

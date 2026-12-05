@@ -40,7 +40,7 @@ def main() -> int:
             "-m",
             "pytest",
             "tests/test_core_contract.py",
-            "tests/test_en4_golden.py",
+            "tests/test_golden_board.py",
             "-q",
             "--basetemp",
             str(Path(tempfile.gettempdir()) / "kicad-mcp-ci-kicad"),

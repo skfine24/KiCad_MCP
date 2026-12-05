@@ -10,10 +10,22 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.12** extends the core profile with design-iteration
-fixes, geometry search and zone-aware power, stackup, thermal-via and library
-analysis. Core: 33 tools, 8 resource templates, 4 prompts; full 139-tool legacy
-profile remains available.
+Current release: **v0.9.13** is a public-release cleanup: the sdist no longer
+ships the internal development log, project-specific references were
+genericized, and the board-specific golden fixture was replaced with an
+optional generic smoke test. Core: 33 tools, 8 resource templates, 4 prompts;
+full 139-tool legacy profile remains available.
+
+## What's new in v0.9.13
+
+- **Public-release cleanup**: removed `log.md` from `MANIFEST.in`; the sdist
+  now contains only package sources, tests and the public README.
+- **Generic golden-board test**: replaced the board-specific fixture/test with
+  an optional `KICAD_GOLDEN_PCB` smoke test; no board data is shipped.
+- **Documentation cleanup**: genericized board names, component references and
+  local-path examples in the README, docs and source comments.
+- **No functional changes**: the core profile remains 33 tools and the full
+  legacy profile remains 139 tools.
 
 ## What's new in v0.9.12
 
@@ -47,8 +59,8 @@ profile remains available.
 - **Manufacturing**: project-level `rotation_overrides.json` is used by
   build/verify; `.bak` files are excluded from manifests/zips; new
   `manufacturing_repack` refreshes hashes and zip after manual CPL/BOM edits.
-- **CPL**: polarity audit normalizes leading `/` net prefixes (removes
-  Q6/Q7/Q9/Q10 false positives).
+- **CPL**: polarity audit normalizes leading `/` net prefixes (removes false
+  positives caused by sheet-path prefixes).
 - **Fixes**: UTF-8 BOM `.kicad_pro` files are read correctly (netclasses);
   GND island/via metrics are marked approximate.
 - **Core surface**: 33 tools, 8 resources, 4 prompts; full 139-tool profile
@@ -85,8 +97,8 @@ profile remains available.
   `system_info` reports `cache` and `metrics` summaries (hit/miss, avg/max ms
   for tools and services).
 - **Contract tests**: `tests/test_core_contract.py` asserts the core response
-  schemas; `tests/fixtures/en4_summary.json` + `tests/test_en4_golden.py` pin
-  the EN4 board summary and validation counts.
+  schemas; an optional golden-board smoke test (`KICAD_GOLDEN_PCB`) covers a
+  real board without shipping board data.
 - **Legacy full profile**: the core profile is the default; the 139-tool full
   profile remains available with `KICAD_MCP_PROFILE=full` for compatibility.
 - **CI**: `.github/workflows/ci.yml` runs `scripts/ci_check.py` (compile,
@@ -101,7 +113,7 @@ profile remains available.
   wheel version against `__version__`, and writes `dist/SHA256SUMS.txt`; CI runs
   it after the metadata/skill checks.
 - **KiCad CI**: `.github/workflows/kicad-ci.yml` (manual) installs KiCad and runs
-  integration, core-contract and EN4-golden checks.
+  integration, core-contract and golden-board checks.
 - **Full-server adoption**: `get_board_footprint_info`/`get_pad_info` now call
   the board service; the full profile remains a compatibility surface.
 - **Core surface**: 26 tools, 8 resources, 4 prompts.
@@ -142,7 +154,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13",
           "kicad-mcp"
         ]
       }
@@ -153,7 +165,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.12` to track the latest commits.
+instead of `@v0.9.13` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -167,14 +179,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.12"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13"
 ```
 
 ### Local development
@@ -257,7 +269,7 @@ the same skill ID exists.
 In an OpenCode prompt, reference the skill ID directly:
 
 ```text
-@pcb-routing-review review kicad/drone_esp32_2.kicad_pcb
+@pcb-routing-review review kicad/board.kicad_pcb
 @drone-pcb-design check IMU placement and motor current paths
 ```
 
@@ -435,7 +447,7 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 123 unit tests (core profile + contracts + EN4 golden + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_EN4_DIR to include the EN4 golden tests
+uv run --with pytest pytest -q            # 123 unit tests (core profile + contracts + golden-board smoke + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_GOLDEN_PCB to include the golden-board test
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
 python tests/stdio_test.py                # MCP stdio handshake, tools/list (139), sample calls
 python scripts/ci_check.py                # CI subset: compile, release metadata, skills, encoding/metrics
