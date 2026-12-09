@@ -49,6 +49,67 @@ def _project_edge_clearance(pcb: Path, fallback: float = 0.5) -> float:
     return fallback
 
 
+# Item descriptions in DRC reports are localised, so match both languages.
+_UNCONNECTED_KINDS = {
+    "zone": ("zone", "영역"),
+    "pad": ("pad ", "패드"),
+    "track": ("track", "배선"),
+    "via": ("via", "비아"),
+}
+
+
+def _unconnected_kind(description: str) -> str:
+    text = str(description or "").lower()
+    for kind, needles in _UNCONNECTED_KINDS.items():
+        if any(needle in text for needle in needles):
+            return kind
+    return "other"
+
+
+def _classify_unconnected(entries: list[dict]) -> dict:
+    """Split unconnected items into pad-level defects and zone-zone artifacts.
+
+    Zone-to-zone entries appear when two pours of the same net are only tied by
+    vias; they are cosmetic compared with a floating pad.
+    """
+    counts = {"pads": 0, "zones": 0, "tracks": 0, "vias": 0, "other": 0}
+    zone_pairs = 0
+    pad_level: list[dict] = []
+    for entry in entries or []:
+        kinds = [
+            _unconnected_kind(item.get("description"))
+            for item in (entry.get("items") or [])
+        ]
+        if kinds and all(kind == "zone" for kind in kinds):
+            counts["zones"] += 1
+            zone_pairs += 1
+            continue
+        for kind in kinds:
+            if kind == "pad":
+                counts["pads"] += 1
+            elif kind == "track":
+                counts["tracks"] += 1
+            elif kind == "via":
+                counts["vias"] += 1
+            else:
+                counts["other"] += 1
+        pad_level.append(
+            {
+                "nets": entry.get("nets") or [],
+                "types": kinds,
+                "items": [
+                    {
+                        "description": item.get("description"),
+                        "pos_mm": item.get("pos_mm"),
+                        "net": item.get("net"),
+                    }
+                    for item in (entry.get("items") or [])
+                ],
+            }
+        )
+    return {"counts": counts, "zone_pairs": zone_pairs, "pad_level": pad_level}
+
+
 def _classify_parity(entries: list[dict]) -> dict:
     """Separate real schematic/PCB conflicts from harmless metadata noise."""
     counts: dict[str, int] = {}
@@ -85,6 +146,7 @@ def cached_drc(
     schematic: Path | None,
     include_items: bool,
     limit: int | None,
+    drc_severities: str = "project",
 ) -> dict:
     params = {
         "schematic": str(schematic) if schematic else None,
@@ -95,6 +157,7 @@ def cached_drc(
         "include_items": include_items,
         "limit": limit,
         "parity": bool(schematic),
+        "drc_severities": drc_severities,
     }
     return DEFAULT_CACHE.get(
         "drc",
@@ -105,6 +168,7 @@ def cached_drc(
             schematic_parity=bool(schematic),
             include_items=include_items,
             limit=limit,
+            severities=drc_severities,
         ),
     )["data"]
 
@@ -115,6 +179,7 @@ def board_validate(
     include_items: bool = False,
     min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
+    drc_severities: str = "project",
 ) -> dict:
     started = time.perf_counter()
     if min_edge_clearance_mm is None:
@@ -124,12 +189,13 @@ def board_validate(
         schematic,
         include_items,
         200 if include_items else None,
+        drc_severities=drc_severities,
     )
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
     # Error items are required for actionable short/clearance fixes; fetch them
     # even when the caller did not request the full warning item list.
     if drc_errors and not include_items:
-        drc = cached_drc(pcb, schematic, True, 200)
+        drc = cached_drc(pcb, schematic, True, 200, drc_severities=drc_severities)
     drc_error_items = [
         {
             "type": violation.get("type"),
@@ -193,9 +259,14 @@ def board_validate(
         "note": "slivers without items are zone-fill edge fragments",
     }
     keepout = routing_diag.check_keepout_violations(pcb)
+    unconnected = _classify_unconnected(drc.get("unconnected_items") or [])
     summary = {
+        "schema_version": 1,
+        "drc_ruleset": drc_severities,
         "drc": drc.get("counts"),
         "drc_unconnected": len(drc.get("unconnected_items") or []),
+        "unconnected_breakdown": unconnected["counts"],
+        "unconnected_zone_pairs": unconnected["zone_pairs"],
         "mechanical": mech_summary,
         "silk": silk_summary,
         "gnd_isolated_groups": islands_raw.get("isolated_group_count"),
@@ -219,6 +290,7 @@ def board_validate(
         "drc": drc,
         "drc_error_items": drc_error_items,
         "parity_classification": parity_classification,
+        "unconnected": unconnected,
         "mechanical": {
             "ok": "error" not in mech_raw,
             "summary": mech_summary,

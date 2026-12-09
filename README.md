@@ -10,13 +10,34 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.9.13** is a public-release cleanup: the sdist no longer
-ships the internal development log, project-specific references were
-genericized, and the board-specific golden fixture was replaced with an
-optional generic smoke test. Core: 33 tools, 8 resource templates, 4 prompts;
+Current release: **v0.10.0** adds board audit tools and closes a false-negative
+in schematic validation. Core: 38 tools, 8 resource templates, 4 prompts;
 full 139-tool legacy profile remains available.
 
-## What's new in v0.9.13
+## What's new in v0.10.0
+
+- **New audit tools**: `board_stats` (per-layer copper usage, width and via
+  histograms, zones), `net_width_audit` (segments thinner than their net class,
+  with coordinates) and `netlist_compare` (schematic netlist vs placed pads).
+- **`sch_validate` load gate**: a schematic that kicad-cli cannot open is now
+  reported as `SCHEMATIC_LOAD_FAILED` instead of `0 errors`; invalid
+  `global_label`/`hierarchical_label` shapes are flagged.
+- **`board_validate`**: `drc_severities="project"|"all"`, `drc_ruleset`,
+  `schema_version`, and `unconnected_breakdown` separating floating pads from
+  zone-to-zone artifacts.
+- **Autorouting**: `autoroute_export_dsn`, `autoroute_import_ses`, and
+  `layer_roles` (mark an inner layer as a DSN power plane); a timeout now
+  reports the router's last output instead of a bare command dump.
+- **Manufacturing**: `manufacturing_build(verify_after_build=True)`; verify
+  distinguishes `stale_manifest` from `data_error` and groups CPL rotation
+  warnings by kind.
+- **Editing safety**: `board_edit` reports a `bounds` block so a coordinate-scale
+  mistake cannot silently place copper outside the board.
+- **Other**: `find_via(same_net_clearance_mm=...)`, `power_analyze`
+  `narrowest_segments`, and a stated reference-plane assumption in
+  `stackup_analyze`. Core tool count derives from one registry.
+
+## What's new in v0.10.0
 
 - **Public-release cleanup**: removed `log.md` from `MANIFEST.in`; the sdist
   now contains only package sources, tests and the public README.
@@ -24,7 +45,7 @@ full 139-tool legacy profile remains available.
   an optional `KICAD_GOLDEN_PCB` smoke test; no board data is shipped.
 - **Documentation cleanup**: genericized board names, component references and
   local-path examples in the README, docs and source comments.
-- **No functional changes**: the core profile remains 33 tools and the full
+- **No functional changes**: the core profile remains 38 tools and the full
   legacy profile remains 139 tools.
 
 ## What's new in v0.9.12
@@ -63,7 +84,7 @@ full 139-tool legacy profile remains available.
   positives caused by sheet-path prefixes).
 - **Fixes**: UTF-8 BOM `.kicad_pro` files are read correctly (netclasses);
   GND island/via metrics are marked approximate.
-- **Core surface**: 33 tools, 8 resources, 4 prompts; full 139-tool profile
+- **Core surface**: 38 tools, 8 resources, 4 prompts; full 139-tool profile
   remains available.
 
 ## What's new in v0.9.11
@@ -154,7 +175,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0",
           "kicad-mcp"
         ]
       }
@@ -165,7 +186,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.9.13` to track the latest commits.
+instead of `@v0.10.0` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -179,14 +200,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.9.13"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0"
 ```
 
 ### Local development
@@ -324,7 +345,7 @@ committed.
 ## Core profile (recommended for agents)
 
 Set `KICAD_MCP_PROFILE=core` to expose a compact, capability-oriented surface
-(33 tools) instead of the full 139-tool legacy profile. The full profile remains
+(38 tools) instead of the full 139-tool legacy profile. The full profile remains
 available for compatibility.
 
 | Area | Tools |

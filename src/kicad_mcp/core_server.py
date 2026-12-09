@@ -28,6 +28,7 @@ from . import (
 from .adapters.cache import DEFAULT_CACHE
 from .adapters import metrics
 from .services import autoroute as autoroute_service
+from .services import audit as audit_service
 from .services import board as board_service
 from .services import library_sync as library_sync_service
 from .services import manufacturing as manufacturing_service
@@ -55,7 +56,7 @@ WRITE = {
 }
 READ_ONLY_NET = {**READ_ONLY, "openWorldHint": True}
 
-CORE_TOOL_COUNT = 33
+CORE_TOOL_COUNT = len(legacy.CORE_TOOLS)
 _CACHE = DEFAULT_CACHE
 
 mcp = FastMCP(
@@ -246,15 +247,93 @@ def board_validate(
     include_items: bool = False,
     min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
+    drc_severities: str = "project",
 ) -> dict:
-    """Run DRC, mechanical, silk, GND-island, sliver, keepout and duplicate checks."""
+    """Run DRC, mechanical, silk, GND-island, sliver, keepout and duplicate checks.
+
+    ``drc_severities="project"`` (default) honours the project's own exclusions;
+    ``"all"`` adds the suppressed items and reports a much larger count.
+    """
     return validation_service.board_validate(
         _resolve(pcb_path),
         _resolve(schematic_path) if schematic_path else None,
         include_items=include_items,
         min_edge_clearance_mm=min_edge_clearance_mm,
         gnd_net=gnd_net,
+        drc_severities=drc_severities,
     )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def board_stats(pcb_path: str) -> dict:
+    """Per-layer copper usage, width histogram, via sizes, zones and counts.
+
+    Fills the gap where ``board_describe`` returned null for track/via/zone
+    counts and there was no way to see how much copper each layer carries.
+    """
+    return audit_service.board_stats(_resolve(pcb_path))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def net_width_audit(pcb_path: str, tolerance_mm: float = 0.01) -> dict:
+    """List segments thinner than their net class width.
+
+    Clearance-only DRC does not report a 0.1 mm neck on a 1.0 mm power net, so a
+    router that necks down to the global minimum can ship an electrically
+    unsafe board. This check finds those segments with coordinates.
+    """
+    return audit_service.net_width_audit(_resolve(pcb_path), tolerance_mm=tolerance_mm)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def netlist_compare(schematic_path: str, pcb_path: str) -> dict:
+    """Compare schematic netlist nodes against the pads placed on the board.
+
+    Normalises the ``/`` prefix and ignores ``unconnected-(...)`` pseudo nets so
+    only real net mismatches are reported.
+    """
+    return audit_service.netlist_compare(
+        _resolve(schematic_path),
+        _resolve(pcb_path),
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def autoroute_export_dsn(pcb_path: str, dsn_path: str | None = None) -> dict:
+    """Export a Specctra DSN without running the router.
+
+    Use this when the DSN must be inspected or edited first (for example to mark
+    an inner layer as ``(type power)`` so the router keeps it as a plane).
+    """
+    pcb = _resolve(pcb_path)
+    target = _resolve(dsn_path) if dsn_path else pcb.with_suffix(".dsn")
+    return pcb_edit.export_dsn(pcb, target)
+
+
+@mcp.tool(annotations=WRITE)
+def autoroute_import_ses(
+    pcb_path: str,
+    ses_path: str,
+    refill: bool = True,
+    backup: bool = True,
+    confirm: bool = False,
+) -> dict:
+    """Import a Specctra SES produced elsewhere, then optionally refill zones.
+
+    Pairs with ``autoroute_export_dsn`` so an externally routed or hand-edited
+    result can be brought back without re-running Freerouting.
+    """
+    _require_confirm(confirm, "autoroute_import_ses")
+    pcb = _resolve(pcb_path)
+    ses = _resolve(ses_path)
+    imported = pcb_edit.import_ses(pcb, ses, backup=backup)
+    result = {"ok": bool(imported.get("ok", True)), "import": imported}
+    if refill:
+        try:
+            result["refill"] = pcb_edit.refill_zones(pcb, backup=backup)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the caller
+            result["refill"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return result
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -299,8 +378,15 @@ def find_via(
     step_mm: float = 0.5,
     near_mm: list[float] | None = None,
     limit: int = 20,
+    same_net_clearance_mm: float = 0.0,
 ) -> dict:
-    """Find legal through-via positions for a net inside a region."""
+    """Find legal through-via positions for a net inside a region.
+
+    Honours per-layer clearance to other nets, hole-to-hole spacing, board-edge
+    and keepout rules. Same-net copper is ignored (so via-in-pad positions are
+    returned); set ``same_net_clearance_mm`` to also keep clear of the net's own
+    pads and vias.
+    """
     return geometry.find_via(
         _resolve(pcb_path),
         net=net,
@@ -314,6 +400,7 @@ def find_via(
         step_mm=step_mm,
         near_mm=near_mm,
         limit=limit,
+        same_net_clearance_mm=same_net_clearance_mm,
     )
 
 
@@ -400,9 +487,14 @@ def manufacturing_build(
     include_bom: bool = True,
     include_cpl: bool = True,
     refill_first: bool = False,
+    verify_after_build: bool = False,
     confirm: bool = False,
 ) -> dict:
-    """Build a coherent manufacturing package and a zip of the output directory."""
+    """Build a coherent manufacturing package and a zip of the output directory.
+
+    Set ``verify_after_build`` to run the manifest/CPL verification in the same
+    call instead of a second round trip.
+    """
     _require_confirm(confirm, "manufacturing_build")
     return manufacturing_service.build(
         _resolve(pcb_path),
@@ -414,6 +506,7 @@ def manufacturing_build(
         include_bom=include_bom,
         include_cpl=include_cpl,
         refill_first=refill_first,
+        verify_after_build=verify_after_build,
     )
 
 
@@ -499,8 +592,13 @@ def autoroute_plan(
     via_costs: int | None = None,
     plane_nets: list[str] | None = None,
     optimizer_patience: str | None = "balanced",
+    layer_roles: dict[str, str] | None = None,
 ) -> dict:
-    """Export a DSN and return the Freerouting inputs/settings without running."""
+    """Export a DSN and return the Freerouting inputs/settings without running.
+
+    ``layer_roles`` (for example ``{"In1.Cu": "power"}``) marks layers as planes
+    in the exported DSN so the router does not route signals through them.
+    """
     return autoroute_service.plan(
         _resolve(pcb_path),
         passes=passes,
@@ -510,6 +608,7 @@ def autoroute_plan(
         via_costs=via_costs,
         plane_nets=plane_nets,
         optimizer_patience=optimizer_patience,
+        layer_roles=layer_roles,
     )
 
 
@@ -537,9 +636,15 @@ def autoroute_run(
     seed: int | None = None,
     refill: bool = True,
     backup: bool = True,
+    layer_roles: dict[str, str] | None = None,
     confirm: bool = False,
 ) -> dict:
-    """Run Freerouting 2.6.0 with project rules and import/refill the result."""
+    """Run Freerouting 2.6.0 with project rules and import/refill the result.
+
+    ``layer_roles`` marks layers as planes in the exported DSN (see
+    ``autoroute_plan``). A route that never converges raises a timeout error with
+    the router's last output instead of a bare command dump.
+    """
     _require_confirm(confirm, "autoroute_run")
     return autoroute_service.run(
         _resolve(pcb_path),
@@ -563,6 +668,7 @@ def autoroute_run(
         max_threads=max_threads,
         seed=seed,
         refill=refill,
+        layer_roles=layer_roles,
     )
 
 

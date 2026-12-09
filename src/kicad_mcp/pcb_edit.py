@@ -1615,6 +1615,39 @@ try:
         "zones": len(list(board.Zones())),
         "pads": len(board.GetPads()),
     }
+    # Guard against coordinate-scale mistakes (a 10x SES unit error used to put
+    # tracks far outside the board and still report success).
+    try:
+        edges = board.GetBoardEdgesBoundingBox()
+        bx0, by0 = edges.GetLeft() / 1e6, edges.GetTop() / 1e6
+        bx1, by1 = edges.GetRight() / 1e6, edges.GetBottom() / 1e6
+        outside = 0
+        minx = miny = 1e9
+        maxx = maxy = -1e9
+        for item in board.GetTracks():
+            if isinstance(item, pcbnew.PCB_VIA):
+                pts = [item.GetPosition()]
+            else:
+                pts = [item.GetStart(), item.GetEnd()]
+            for pt in pts:
+                x, y = pt.x / 1e6, pt.y / 1e6
+                minx, maxx = min(minx, x), max(maxx, x)
+                miny, maxy = min(miny, y), max(maxy, y)
+                if (x < bx0 - 0.05 or x > bx1 + 0.05
+                        or y < by0 - 0.05 or y > by1 + 0.05):
+                    outside += 1
+        out["bounds"] = {
+            "board_bbox_mm": [round(v, 3) for v in (bx0, by0, bx1, by1)],
+            "copper_bbox_mm": [round(v, 3) for v in (minx, miny, maxx, maxy)],
+            "outside_board_points": outside,
+        }
+        if outside:
+            out["bounds"]["warning"] = (
+                "copper extends outside the board outline; check the coordinate "
+                "scale of the input (mm vs um) before committing"
+            )
+    except Exception as exc:
+        out["bounds"] = {"error": "{}: {}".format(type(exc).__name__, exc)}
     if out["ok"] and not p.get("dry_run"):
         pcbnew.SaveBoard(p["pcb"], board)
         out["saved"] = True

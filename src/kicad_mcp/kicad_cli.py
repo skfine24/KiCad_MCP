@@ -381,7 +381,12 @@ def run_drc(
         args = ["pcb", "drc", "--format", "json", "-o", str(report)]
         if schematic_parity:
             args.append("--schematic-parity")
-        if severities == "all":
+        if severities == "project":
+            # kicad-cli default: errors + warnings with the project's own
+            # exclusions honoured. "--severity-all" additionally reports items
+            # the project suppresses, which is a very different count.
+            pass
+        elif severities == "all":
             args.append("--severity-all")
         else:
             for sev in severities.split(","):
