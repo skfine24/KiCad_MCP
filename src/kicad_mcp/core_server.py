@@ -212,10 +212,29 @@ def render_pcb(
     output_png: str | None = None,
     width: int = 1280,
     height: int = 720,
+    side: str = "top",
+    quality: str = "basic",
+    background: str | None = None,
+    zoom: float | None = None,
+    pivot: str | None = None,
+    preset: str | None = None,
 ) -> dict:
-    """Render a PCB to PNG via kicad-cli (3D view)."""
+    """Render a PCB to PNG via kicad-cli (3D view).
+
+    ``side`` is top/bottom/left/right/front/back. ``pivot`` is the board-centre
+    offset in centimetres (``X,Y,Z``) and ``zoom`` scales the camera for close-ups.
+    """
     return kicad_cli.render_pcb(
-        _resolve(pcb_path), output_png, width, height
+        _resolve(pcb_path),
+        output_png,
+        width,
+        height,
+        side=side,
+        quality=quality,
+        background=background,
+        zoom=zoom,
+        pivot=pivot,
+        preset=preset,
     )
 
 
@@ -228,7 +247,14 @@ def board_edit(
     expected_revision: str | None = None,
     refill: bool = False,
 ) -> dict:
-    """Apply PCB operations in one transaction (dry-run, revision guard, backup)."""
+    """Apply PCB operations in one transaction (dry-run, revision guard, backup).
+
+    Text and fiducial helpers usable as operation kinds: ``add_text`` /
+    ``add_board_text``, ``update_text`` (match by uuid, text or coordinates),
+    ``delete_text`` / ``delete_board_text``, ``set_ref_visible``,
+    ``place_fiducial`` and ``add_keepout_circle``.  KiCad 10 does not persist
+    ``SetVisible(False)`` on board text, so remove unwanted text by deleting it.
+    """
     return pcb_edit.pcb_batch(
         _resolve(pcb_path),
         operations,
@@ -248,11 +274,14 @@ def board_validate(
     min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
     drc_severities: str = "project",
+    edge_clearance_ignore_refs: list[str] | None = None,
 ) -> dict:
     """Run DRC, mechanical, silk, GND-island, sliver, keepout and duplicate checks.
 
     ``drc_severities="project"`` (default) honours the project's own exclusions;
     ``"all"`` adds the suppressed items and reports a much larger count.
+    ``edge_clearance_ignore_refs`` lists footprints whose edge overhang is
+    intended (connectors/switches are classified automatically).
     """
     return validation_service.board_validate(
         _resolve(pcb_path),
@@ -261,6 +290,7 @@ def board_validate(
         min_edge_clearance_mm=min_edge_clearance_mm,
         gnd_net=gnd_net,
         drc_severities=drc_severities,
+        edge_clearance_ignore_refs=edge_clearance_ignore_refs,
     )
 
 
@@ -717,9 +747,22 @@ def project_diff(
 
 
 @mcp.tool(annotations=READ_ONLY_NET)
-def parts_search(query: str, site: str = "digikey", limit: int = 10) -> dict:
-    """Search DigiKey Korea, IC Mart or LCSC (site='all' queries every site)."""
-    return parts_service.search(query, site=site, limit=limit)
+def parts_search(
+    query: str = "",
+    site: str = "digikey",
+    limit: int = 10,
+    code: str | None = None,
+    retries: int = 1,
+) -> dict:
+    """Search DigiKey Korea, IC Mart or LCSC (site='all' queries every site).
+
+    ``code`` performs an exact LCSC product lookup (for example ``C138714``).
+    Each result carries ``status``: ``ok``, ``no_results`` or ``error``; a
+    backend failure is never reported as an empty search.
+    """
+    return parts_service.search(
+        query, site=site, limit=limit, code=code, retries=retries
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -733,6 +776,8 @@ def parts_bom(
 
     ``validate`` reads a BOM CSV; ``enrich`` and ``orderability`` take a
     schematic path and return an enriched BOM or LCSC sourcing report.
+    ``jlc`` writes the JLCPCB upload format (Comment/Designator/Footprint/LCSC)
+    with designator ranges expanded.
     """
     return parts_service.bom(
         action=action,

@@ -80,6 +80,10 @@ def _classify_unconnected(entries: list[dict]) -> dict:
             _unconnected_kind(item.get("description"))
             for item in (entry.get("items") or [])
         ]
+        if not kinds:
+            # Some callers strip per-item detail; fall back to the entry text so
+            # the breakdown is never silently empty.
+            kinds = [_unconnected_kind(entry.get("description"))]
         if kinds and all(kind == "zone" for kind in kinds):
             counts["zones"] += 1
             zone_pairs += 1
@@ -170,7 +174,50 @@ def cached_drc(
             limit=limit,
             severities=drc_severities,
         ),
+        cache_if=lambda data: bool(data.get("counts"))
+        and not data.get("report_failed"),
     )["data"]
+
+
+_CONNECTOR_PREFIXES = ("J", "SW", "M", "USB", "CN")
+_CONNECTOR_WORDS = ("USB", "CONN", "SOCKET", "HEADER", "ANT", "SOLDPAD")
+
+
+def _classify_edge_clearance(
+    violations: list[dict],
+    footprints: list[dict],
+    ignore_refs: list[str] | None = None,
+) -> dict:
+    """Split edge violations into intended connector overhangs and real ones.
+
+    A USB receptacle or a side-actuated switch is meant to cross the board edge;
+    counting it as a defect hides the one violation that matters.
+    """
+    values = {
+        str(row.get("ref") or ""): str(row.get("value") or "")
+        for row in footprints or []
+    }
+    ignore = {str(ref).upper() for ref in (ignore_refs or [])}
+    intended: list[dict] = []
+    unintended: list[dict] = []
+    for violation in violations or []:
+        ref = str(violation.get("ref") or "")
+        value = values.get(ref, "").upper()
+        upper = ref.upper()
+        is_connector = bool(
+            upper and (
+                upper.startswith(_CONNECTOR_PREFIXES)
+                or any(word in value for word in _CONNECTOR_WORDS)
+            )
+        )
+        row = dict(violation)
+        row["intended_overhang"] = bool(upper in ignore or is_connector)
+        (intended if row["intended_overhang"] else unintended).append(row)
+    return {
+        "intended": intended,
+        "unintended": unintended,
+        "intended_refs": sorted({str(v.get("ref")) for v in intended if v.get("ref")}),
+    }
 
 
 def board_validate(
@@ -180,6 +227,7 @@ def board_validate(
     min_edge_clearance_mm: float | None = None,
     gnd_net: str = "GND",
     drc_severities: str = "project",
+    edge_clearance_ignore_refs: list[str] | None = None,
 ) -> dict:
     started = time.perf_counter()
     if min_edge_clearance_mm is None:
@@ -194,7 +242,9 @@ def board_validate(
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
     # Error items are required for actionable short/clearance fixes; fetch them
     # even when the caller did not request the full warning item list.
-    if drc_errors and not include_items:
+    # Unconnected items are fetched for the same reason: without per-item detail
+    # the pad-versus-zone classification cannot say anything.
+    if (drc_errors or drc.get("unconnected_items")) and not include_items:
         drc = cached_drc(pcb, schematic, True, 200, drc_severities=drc_severities)
     drc_error_items = [
         {
@@ -239,6 +289,18 @@ def board_validate(
         "missing_3d_model_count": missing_models,
         "footprints_without_model_count": without_model,
     }
+    edge_split = _classify_edge_clearance(
+        mech_raw.get("edge_clearance_violations") or [],
+        footprints,
+        ignore_refs=edge_clearance_ignore_refs,
+    )
+    mech_summary.update(
+        {
+            "edge_clearance_intended_count": len(edge_split["intended"]),
+            "edge_clearance_unintended_count": len(edge_split["unintended"]),
+            "edge_clearance_intended_refs": edge_split["intended_refs"],
+        }
+    )
     silk_summary = silk_raw.get("summary") or {}
     sliver_violations = [
         violation
@@ -263,6 +325,7 @@ def board_validate(
     summary = {
         "schema_version": 1,
         "drc_ruleset": drc_severities,
+        "drc_report_ok": bool(drc.get("counts")) and not drc.get("report_failed"),
         "drc": drc.get("counts"),
         "drc_unconnected": len(drc.get("unconnected_items") or []),
         "unconnected_breakdown": unconnected["counts"],
@@ -277,7 +340,11 @@ def board_validate(
     }
     drc_errors = int((drc.get("counts") or {}).get("error") or 0)
     parity_classification = _classify_parity(drc.get("schematic_parity") or [])
-    ok = drc_errors == 0 and bool(bundle.get("ok"))
+    ok = (
+        bool(summary["drc_report_ok"])
+        and drc_errors == 0
+        and bool(bundle.get("ok"))
+    )
     metrics.record(
         "service",
         service="board_validate",
@@ -294,6 +361,7 @@ def board_validate(
         "mechanical": {
             "ok": "error" not in mech_raw,
             "summary": mech_summary,
+            "edge_clearance": edge_split,
             "raw": mech_raw,
         },
         "silk": {

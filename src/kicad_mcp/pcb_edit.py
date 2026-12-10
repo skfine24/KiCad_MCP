@@ -872,6 +872,39 @@ def poly_from_points(points):
     return poly
 
 
+def select_texts(op):
+    # Find board texts by uuid or by content/layer/coordinates.
+    target_uuid = op.get("uuid")
+    wanted = op.get("text")
+    layer_filter = op.get("layer")
+    x_filter = op.get("x")
+    y_filter = op.get("y")
+    tol = float(op.get("tolerance_mm", 0.05))
+    if not target_uuid and wanted is None and x_filter is None and y_filter is None:
+        raise ValueError("text_match_required: give uuid, text or coordinates")
+    matches = []
+    for item in board.GetDrawings():
+        if not isinstance(item, pcbnew.PCB_TEXT):
+            continue
+        if target_uuid:
+            if item.m_Uuid.AsString() != str(target_uuid):
+                continue
+        else:
+            if wanted is not None and item.GetText() != str(wanted):
+                continue
+            if layer_filter and layer_name(item.GetLayer()) != str(layer_filter):
+                continue
+            pos = item.GetPosition()
+            if x_filter is not None and abs(pos.x / MM - float(x_filter)) > tol:
+                continue
+            if y_filter is not None and abs(pos.y / MM - float(y_filter)) > tol:
+                continue
+        matches.append(item)
+    if not matches:
+        raise ValueError("board_text_not_found")
+    return matches
+
+
 def apply(op):
     kind = op["kind"]
     if kind == "add_tracks":
@@ -1103,6 +1136,83 @@ def apply(op):
         board.Remove(fp)
         _KEEP_ALIVE.append(fp)
         return {"deleted": ref, "ref": ref}
+    if kind == "update_text":
+        matches = select_texts(op)
+        item = matches[0]
+        if op.get("new_text") is not None:
+            item.SetText(str(op["new_text"]))
+        if op.get("size_mm") is not None:
+            size = float(op["size_mm"])
+            item.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
+        if op.get("thickness_mm") is not None:
+            item.SetTextThickness(mm(float(op["thickness_mm"])))
+        if op.get("new_x") is not None or op.get("new_y") is not None:
+            pos = item.GetPosition()
+            nx = float(op["new_x"]) if op.get("new_x") is not None else pos.x / MM
+            ny = float(op["new_y"]) if op.get("new_y") is not None else pos.y / MM
+            item.SetPosition(pcbnew.VECTOR2I(mm(nx), mm(ny)))
+        if op.get("new_layer") is not None:
+            item.SetLayer(layer_id(op["new_layer"]))
+        if op.get("visible") is not None:
+            item.SetVisible(bool(op["visible"]))
+        if op.get("rotation_deg") is not None:
+            try:
+                item.SetTextAngle(
+                    pcbnew.EDA_ANGLE(float(op["rotation_deg"]), pcbnew.DEGREES_T)
+                )
+            except Exception:
+                pass
+        pos = item.GetPosition()
+        return {
+            "text": item.GetText(),
+            "layer": layer_name(item.GetLayer()),
+            "position_mm": [pos.x / MM, pos.y / MM],
+            "size_mm": item.GetTextHeight() / MM,
+            "visible": bool(item.IsVisible()),
+            "uuid": item.m_Uuid.AsString(),
+        }
+    if kind == "set_ref_visible":
+        fp = find_fp(op["ref"])
+        visible = bool(op.get("visible", False))
+        fp.Reference().SetVisible(visible)
+        return {"ref": op["ref"], "visible": visible}
+    if kind == "place_fiducial":
+        side = str(op.get("side", "F")).upper()
+        cu = pcbnew.F_Cu if side == "F" else pcbnew.B_Cu
+        mask = pcbnew.F_Mask if side == "F" else pcbnew.B_Mask
+        fp = pcbnew.FOOTPRINT(board)
+        fp.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
+        fp.SetLayer(cu)
+        fp.SetReference(str(op.get("reference") or "FID?"))
+        fp.SetValue(str(op.get("value") or "Fiducial"))
+        fp.SetAttributes(
+            fp.GetAttributes()
+            | getattr(pcbnew, "FP_EXCLUDE_FROM_BOM", 0)
+            | getattr(pcbnew, "FP_EXCLUDE_FROM_POS_FILES", 0)
+        )
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+        diameter = float(op.get("diameter_mm", 1.0))
+        pad.SetSize(pcbnew.VECTOR2I(mm(diameter), mm(diameter)))
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        lset = pcbnew.LSET()
+        lset.AddLayer(cu)
+        lset.AddLayer(mask)
+        pad.SetLayerSet(lset)
+        pad.SetLocalSolderMaskMargin(mm(float(op.get("mask_margin_mm", 0.5))))
+        pad.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
+        fp.Add(pad)
+        fp.Reference().SetVisible(bool(op.get("show_reference", False)))
+        fp.Value().SetVisible(False)
+        board.Add(fp)
+        _KEEP_ALIVE.append(fp)
+        return {
+            "reference": fp.GetReference(),
+            "side": side,
+            "position_mm": [float(op["x"]), float(op["y"])],
+            "diameter_mm": diameter,
+        }
     if kind == "set_track_width":
         uuids = set(op.get("uuids") or [])
         net_filter = op.get("net")
@@ -1323,15 +1433,25 @@ def apply(op):
             "net": net_filter,
             "layer": layer_filter,
         }
-    if kind == "add_board_text":
+    if kind in ("add_board_text", "add_text"):
         text = pcbnew.PCB_TEXT(board)
         text.SetText(str(op["text"]))
         text.SetLayer(layer_id(op.get("layer", "F.SilkS")))
         text.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
-        size = float(op.get("size", 1.0))
+        size = float(op.get("size", op.get("size_mm", 1.0)))
         text.SetTextSize(pcbnew.VECTOR2I(mm(size), mm(size)))
-        text.SetTextThickness(mm(op.get("thickness", 0.15)))
-        text.SetTextAngleDegrees(float(op.get("rotation", 0)))
+        thickness = op.get("thickness", op.get("thickness_mm", 0.15))
+        text.SetTextThickness(mm(float(thickness)))
+        rotation = op.get("rotation", op.get("rotation_deg", 0.0))
+        text.SetTextAngleDegrees(float(rotation or 0.0))
+        justify = str(op.get("justify") or "").lower()
+        align = {
+            "left": getattr(pcbnew, "GR_TEXT_H_ALIGN_LEFT", None),
+            "center": getattr(pcbnew, "GR_TEXT_H_ALIGN_CENTER", None),
+            "right": getattr(pcbnew, "GR_TEXT_H_ALIGN_RIGHT", None),
+        }.get(justify)
+        if align is not None:
+            text.SetHorizJustify(align)
         if op.get("mirror"):
             text.SetMirrored(True)
         board.Add(text)
@@ -1365,18 +1485,18 @@ def apply(op):
             "position_mm": [round(pcbnew.ToMM(pos.x), 4), round(pcbnew.ToMM(pos.y), 4)],
             "rotation_deg": round(target.GetTextAngleDegrees(), 4),
         }
-    if kind == "delete_board_text":
-        target = None
-        for item in board.GetDrawings():
-            if isinstance(item, pcbnew.PCB_TEXT) and item.m_Uuid.AsString() == op["uuid"]:
-                target = item
-                break
-        if target is None:
-            raise ValueError("board_text_not_found: {}".format(op["uuid"]))
-        text_value = target.GetText()
-        board.Remove(target)
-        _KEEP_ALIVE.append(target)
-        return {"deleted": op["uuid"], "text": text_value}
+    if kind in ("delete_board_text", "delete_text"):
+        matches = select_texts(op)
+        uuids = []
+        texts = []
+        for target in matches:
+            uuids.append(target.m_Uuid.AsString())
+            texts.append(target.GetText())
+            board.Remove(target)
+            _KEEP_ALIVE.append(target)
+        if len(uuids) == 1:
+            return {"deleted": uuids[0], "text": texts[0]}
+        return {"deleted": len(uuids), "uuids": uuids, "texts": texts}
     if kind == "widen_net":
         net_name = op["net"]
         width = mm(op["width"])
@@ -3051,6 +3171,223 @@ def add_keepout(
                 "footprints": footprints,
             }
         ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def add_text(
+    pcb_path: str | Path,
+    text: str,
+    x: float,
+    y: float,
+    layer: str = "F.SilkS",
+    size_mm: float = 1.0,
+    thickness_mm: float = 0.15,
+    rotation_deg: float | None = None,
+    justify: str | None = None,
+    visible: bool = True,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add a board text (silk or any layer) with an explicit size and position."""
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "add_text",
+                "text": text,
+                "x": float(x),
+                "y": float(y),
+                "layer": layer,
+                "size_mm": float(size_mm),
+                "thickness_mm": float(thickness_mm),
+                "rotation_deg": rotation_deg,
+                "justify": justify,
+                "visible": bool(visible),
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def update_text(
+    pcb_path: str | Path,
+    uuid: str | None = None,
+    text: str | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    new_text: str | None = None,
+    new_x: float | None = None,
+    new_y: float | None = None,
+    new_layer: str | None = None,
+    size_mm: float | None = None,
+    thickness_mm: float | None = None,
+    rotation_deg: float | None = None,
+    visible: bool | None = None,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Update one board text, selected by uuid or by text/position.
+
+    ``x``/``y`` match the current position; ``new_x``/``new_y`` set the new one.
+    """
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "update_text",
+                "uuid": uuid,
+                "text": text,
+                "x": x,
+                "y": y,
+                "new_text": new_text,
+                "new_x": new_x,
+                "new_y": new_y,
+                "new_layer": new_layer,
+                "size_mm": size_mm,
+                "thickness_mm": thickness_mm,
+                "rotation_deg": rotation_deg,
+                "visible": visible,
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def delete_text(
+    pcb_path: str | Path,
+    uuid: str | None = None,
+    text: str | None = None,
+    x: float | None = None,
+    y: float | None = None,
+    layer: str | None = None,
+    tolerance_mm: float = 0.05,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Delete board texts by uuid or by text/position.
+
+    KiCad 10 does not persist ``SetVisible(False)`` on board texts, so deleting
+    is the reliable way to remove one (a backup is written first by default).
+    """
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "delete_text",
+                "uuid": uuid,
+                "text": text,
+                "x": x,
+                "y": y,
+                "layer": layer,
+                "tolerance_mm": float(tolerance_mm),
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def set_ref_visible(
+    pcb_path: str | Path,
+    ref: str,
+    visible: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Show or hide a footprint's reference designator."""
+    return pcb_batch(
+        pcb_path,
+        [{"kind": "set_ref_visible", "ref": ref, "visible": bool(visible)}],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def place_fiducial(
+    pcb_path: str | Path,
+    x: float,
+    y: float,
+    side: str = "F",
+    diameter_mm: float = 1.0,
+    mask_margin_mm: float = 0.5,
+    reference: str | None = None,
+    show_reference: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Place a fiducial (copper dot + solder-mask opening) excluded from BOM/CPL."""
+    return pcb_batch(
+        pcb_path,
+        [
+            {
+                "kind": "place_fiducial",
+                "x": float(x),
+                "y": float(y),
+                "side": side,
+                "diameter_mm": float(diameter_mm),
+                "mask_margin_mm": float(mask_margin_mm),
+                "reference": reference,
+                "show_reference": bool(show_reference),
+            }
+        ],
+        backup=backup,
+        dry_run=dry_run,
+        expected_revision=expected_revision,
+    )
+
+
+def add_keepout_circle(
+    pcb_path: str | Path,
+    x: float,
+    y: float,
+    radius_mm: float,
+    layers: list[str],
+    segments: int = 48,
+    tracks: bool = True,
+    vias: bool = True,
+    pads: bool = True,
+    zone_fills: bool = True,
+    footprints: bool = False,
+    backup: bool = True,
+    dry_run: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """Add a circular rule area (keepout) — useful around fiducials/antennas."""
+    import math
+
+    points = []
+    count = max(12, int(segments))
+    for index in range(count):
+        angle = 2.0 * math.pi * index / count
+        points.append(
+            [
+                float(x) + float(radius_mm) * math.cos(angle),
+                float(y) + float(radius_mm) * math.sin(angle),
+            ]
+        )
+    return add_keepout(
+        pcb_path,
+        layers,
+        points,
+        tracks=tracks,
+        vias=vias,
+        pads=pads,
+        zone_fills=zone_fills,
+        footprints=footprints,
         backup=backup,
         dry_run=dry_run,
         expected_revision=expected_revision,

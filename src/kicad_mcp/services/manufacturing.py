@@ -37,16 +37,15 @@ def build(
         include_cpl=include_cpl,
         refill_first=refill_first,
     )
-    out = Path(result["output_dir"])
-    zip_path = out / f"{pcb.stem}-manufacturing.zip"
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for file in out.rglob("*"):
-            if not file.is_file() or file == zip_path:
-                continue
-            if file.name.endswith(".bak") or ".bak." in file.name:
-                continue
-            archive.write(file, file.relative_to(out))
-    result["zip"] = str(zip_path)
+    # The manifest is written before the zip exists, and a previous run's zip
+    # would leave a stale hash in it. Refresh the manifest and the zip together
+    # so verify never fails on its own archive. The zip and manifest are both
+    # excluded from the manifest file list.
+    result["repack"] = repack(
+        pcb, result["output_dir"], manifest_path=result.get("manifest_path")
+    )
+    result["zip"] = result["repack"]["zip"]
+    result["files"] = result["repack"]["files"]
     if verify_after_build:
         exports = result.get("exports") or {}
         cpl_output = (exports.get("cpl") or {}).get("output")
@@ -256,6 +255,8 @@ def release(
         include_cpl=include_cpl,
         refill_first=refill_first,
     )
+    # build() refreshes the manifest and the zip together; reuse its result.
+    repack_result = build_result.get("repack") or {}
     verify_result = verify(
         pcb_path,
         build_result["output_dir"],
@@ -274,5 +275,6 @@ def release(
     return {
         "ok": ok,
         "build": build_result,
+        "repack": repack_result,
         "verify": verify_result,
     }

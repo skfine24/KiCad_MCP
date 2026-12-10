@@ -10,9 +10,38 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.10.0** adds board audit tools and closes a false-negative
-in schematic validation. Core: 38 tools, 8 resource templates, 4 prompts;
-full 139-tool legacy profile remains available.
+Current release: **v0.10.1** hardens manufacturing release, DRC reporting,
+review conditions and the parts/editing workflow. Core: 38 tools, 8 resource
+templates, 4 prompts; full 139-tool legacy profile remains available.
+
+## What's new in v0.10.1
+
+- **`manufacturing_release`**: `build` now refreshes the manifest and zip
+  together (`repack`) before `verify`, so a release no longer fails on a stale
+  zip hash; the zip and manifest are excluded from the manifest file list.
+- **`review_run`**: adds `conditions[]` with `kind`, `count`, warning `types`
+  and violation ids/refs, so a `CONDITIONAL`/`FAIL` verdict explains itself.
+- **DRC robustness**: an empty or unparsable kicad-cli report is retried before
+  it can become a false `0 errors`; transient failures are not cached; each
+  violation item now carries `kind`, `net`, `layer`, `length_mm` and
+  `pos_mm`. `board_validate` reports `drc_report_ok`.
+- **Board text editing**: `board_edit` accepts `add_text`, `update_text`
+  (match by uuid, text or coordinates), `delete_text` and `set_ref_visible`.
+  KiCad 10 ignores `SetVisible(False)` on board text, so hiding a text means
+  deleting it — the tool documents and implements that path.
+- **Mechanical**: `board_validate` classifies edge-clearance items into
+  intended connector/switch overhangs and unintended violations, with
+  `edge_clearance_ignore_refs` for explicit cases.
+- **Parts**: `parts_search(code="C138714")` performs an exact LCSC lookup and
+  reports `status` (`ok`/`no_results`/`error`) with one retry;
+  `parts_bom(action="jlc")` writes the JLCPCB upload CSV with designator ranges
+  expanded; `bom_enrich` fills blank Stock cells with `unknown`/`n/a`.
+- **Rendering**: `render_pcb` accepts `side`, `quality`, `background`, `zoom`,
+  `pivot` and `preset` for review close-ups.
+- **Placement helpers**: `board_edit` accepts `place_fiducial` and
+  `add_keepout_circle`.
+- **Skill**: the KiCad skill documents the KiCad 10 SWIG rule — never re-query
+  `GetTracks`/`GetFootprints`/`GetDrawings` after an in-process change.
 
 ## What's new in v0.10.0
 
@@ -175,7 +204,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1",
           "kicad-mcp"
         ]
       }
@@ -186,7 +215,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.10.0` to track the latest commits.
+instead of `@v0.10.1` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -200,14 +229,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.0"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1"
 ```
 
 ### Local development
