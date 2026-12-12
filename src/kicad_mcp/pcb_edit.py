@@ -21,6 +21,16 @@ from pathlib import Path
 from . import kicad_cli, paths
 
 _DEFAULT_TIMEOUT = 300.0
+# KiCad 10 raises a modal wxWidgets assert dialog for deprecated pcbnew calls
+# (for example PCB_VIA.GetWidth without a layer). A dialog blocks the headless
+# runner, so every generated script starts by disabling wx asserts.
+_SCRIPT_PREAMBLE = (
+    "import wx\n"
+    "try:\n"
+    "    wx.DisableAsserts()\n"
+    "except Exception:\n"
+    "    pass\n"
+)
 _CONNECTION_MODES = {"full", "thermal", "none", "tht_thermal", "inherited"}
 
 _ADD_TRACKS_SCRIPT = r"""
@@ -2248,7 +2258,7 @@ def _run_script(script: str, params: dict, timeout: float = _DEFAULT_TIMEOUT) ->
     token = uuid.uuid4().hex
     script_path = tmp_dir / f"pcb_{token}.py"
     params_path = tmp_dir / f"pcb_{token}.json"
-    script_path.write_text(script, encoding="utf-8")
+    script_path.write_text(_SCRIPT_PREAMBLE + script, encoding="utf-8")
     params_path.write_text(json.dumps(params), encoding="utf-8")
     kpython = kicad_cli.find_kicad_python()
     try:

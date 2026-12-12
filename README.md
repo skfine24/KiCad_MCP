@@ -10,9 +10,18 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.10.1** hardens manufacturing release, DRC reporting,
-review conditions and the parts/editing workflow. Core: 38 tools, 8 resource
-templates, 4 prompts; full 139-tool legacy profile remains available.
+Current release: **v0.10.2** stops the KiCad wxWidgets assert dialog that could
+block every generated pcbnew script. Core: 38 tools, 8 resource templates, 4
+prompts; full 139-tool legacy profile remains available.
+
+## What's new in v0.10.2
+
+- **No more modal assert dialogs**: every pcbnew script written by
+  `pcb_edit._run_script` now starts with `import wx` / `wx.DisableAsserts()`.
+  KiCad 10 raises a wxWidgets debug alert for deprecated calls such as
+  `PCB_VIA.GetWidth()` without a layer argument; the dialog waits for a click
+  and stalls the headless runner, which looked like a hung tool. The preamble
+  suppresses the dialog while keeping the call path unchanged.
 
 ## What's new in v0.10.1
 
@@ -28,7 +37,7 @@ templates, 4 prompts; full 139-tool legacy profile remains available.
 - **Board text editing**: `board_edit` accepts `add_text`, `update_text`
   (match by uuid, text or coordinates), `delete_text` and `set_ref_visible`.
   KiCad 10 ignores `SetVisible(False)` on board text, so hiding a text means
-  deleting it — the tool documents and implements that path.
+  deleting it ??the tool documents and implements that path.
 - **Mechanical**: `board_validate` classifies edge-clearance items into
   intended connector/switch overhangs and unintended violations, with
   `edge_clearance_ignore_refs` for explicit cases.
@@ -40,7 +49,7 @@ templates, 4 prompts; full 139-tool legacy profile remains available.
   `pivot` and `preset` for review close-ups.
 - **Placement helpers**: `board_edit` accepts `place_fiducial` and
   `add_keepout_circle`.
-- **Skill**: the KiCad skill documents the KiCad 10 SWIG rule — never re-query
+- **Skill**: the KiCad skill documents the KiCad 10 SWIG rule ??never re-query
   `GetTracks`/`GetFootprints`/`GetDrawings` after an in-process change.
 
 ## What's new in v0.10.0
@@ -204,7 +213,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2",
           "kicad-mcp"
         ]
       }
@@ -215,7 +224,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.10.1` to track the latest commits.
+instead of `@v0.10.2` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -229,14 +238,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.1"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2"
 ```
 
 ### Local development
@@ -277,12 +286,12 @@ KiCad_MCP server remains responsible for KiCad operations.
 
 ```text
 skills/
-?쒋?? general-pcb-design/SKILL.md
-?쒋?? drone-pcb-design/SKILL.md
-?쒋?? pcb-schematic-review/SKILL.md
-?쒋?? pcb-placement-review/SKILL.md
-?쒋?? pcb-routing-review/SKILL.md
-?붴?? pcb-manufacturing-review/SKILL.md
+????? general-pcb-design/SKILL.md
+????? drone-pcb-design/SKILL.md
+????? pcb-schematic-review/SKILL.md
+????? pcb-placement-review/SKILL.md
+????? pcb-routing-review/SKILL.md
+?遺??? pcb-manufacturing-review/SKILL.md
 ```
 
 ### Install the skills
