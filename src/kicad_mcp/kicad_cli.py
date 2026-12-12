@@ -36,12 +36,26 @@ def find_kicad_cli() -> Path:
 
 
 def find_kicad_python() -> Path:
+    """Python interpreter that can ``import pcbnew``.
+
+    Order: ``KICAD_PYTHON`` env var, KiCad's bundled python.exe on Windows,
+    then ``python3`` on PATH (Linux/macOS distro packages install pcbnew into
+    the system Python). For Flatpak KiCad point ``KICAD_PYTHON`` at a wrapper
+    that runs ``flatpak run --command=python3 org.kicad.KiCad "$@"``.
+    """
+    env_path = os.environ.get("KICAD_PYTHON")
+    if env_path and Path(env_path).is_file():
+        return Path(env_path)
     program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     for version in DEFAULT_KICAD_VERSIONS:
         candidate = Path(program_files) / "KiCad" / version / "bin" / "python.exe"
         if candidate.is_file():
             return candidate
-    raise FileNotFoundError("KiCad bundled python.exe not found")
+    if os.name != "nt":
+        which = shutil.which("python3")
+        if which:
+            return Path(which)
+    raise FileNotFoundError("KiCad python with pcbnew not found; set KICAD_PYTHON env var")
 
 
 def run_cli(args: list[str], timeout: float = _DEFAULT_TIMEOUT) -> subprocess.CompletedProcess:
@@ -412,7 +426,7 @@ def export_netlist(
     refresh: bool = True,
 ) -> dict:
     sch = _require_file(schematic_path, ".kicad_sch")
-    out = paths.normalize_path(output_path) if output_path else sch.parent / f"{sch.stem}-netlist.net"
+    out = paths.normalize_path(output_path) if output_path else paths.netlist_path_for(sch)
     out.parent.mkdir(parents=True, exist_ok=True)
     if not refresh and out.is_file() and out.stat().st_mtime_ns >= sch.stat().st_mtime_ns:
         return {

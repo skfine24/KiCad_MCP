@@ -168,6 +168,9 @@ def get_status(timeout_seconds: float = 3.0) -> dict:
 
 
 def _find_pcbnew() -> str:
+    env_path = os.environ.get("KICAD_PCBNEW")
+    if env_path and os.path.isfile(env_path):
+        return env_path
     program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     for version in ("10.0", "9.0", "8.0"):
         candidate = os.path.join(program_files, "KiCad", version, "bin", "pcbnew.exe")
