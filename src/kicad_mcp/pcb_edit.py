@@ -11,6 +11,7 @@ Always pass an explicit layer for vias (t.GetWidth(pcbnew.F_Cu)).
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -2217,7 +2218,8 @@ def _lookup_fp_lib(table_path: Path, nickname: str) -> str | None:
 
 
 def _resolve_footprint_op(op: dict, pcb: Path) -> dict:
-    """Resolve ``lib_id`` through the project fp-lib-table when possible."""
+    """Resolve ``lib_id`` through the project fp-lib-table, then the folders of
+    ``library.footprint_dirs()``."""
     if op.get("kind") != "place_footprint":
         return op
     if op.get("lib_path") and op.get("name"):
@@ -2234,16 +2236,23 @@ def _resolve_footprint_op(op: dict, pcb: Path) -> dict:
             continue
         uri = _lookup_fp_lib(table, nickname)
         if uri:
-            expanded = uri.replace("${KIPRJMOD}", str(parent)).replace(
-                "$(KIPRJMOD)", str(parent)
+            expanded = os.path.expandvars(
+                uri.replace("${KIPRJMOD}", str(parent)).replace("$(KIPRJMOD)", str(parent))
             )
             resolved = dict(op)
             resolved["lib_path"] = expanded
             resolved["name"] = name
             return resolved
-    raise ValueError(
-        f"footprint library not found in project fp-lib-table: {nickname}"
-    )
+    from . import library
+
+    try:
+        found = library.resolve_footprint(lib_id)
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"footprint not found in project fp-lib-table "
+            f"or global footprint folders: {lib_id} ({exc})"
+        ) from exc
+    return {**op, "lib_path": found["lib_path"], "name": found["name"]}
 
 
 def _mark_global_footprint_lib(op: dict) -> dict:
