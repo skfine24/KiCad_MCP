@@ -10,9 +10,28 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.10.2** stops the KiCad wxWidgets assert dialog that could
-block every generated pcbnew script. Core: 38 tools, 8 resource templates, 4
-prompts; full 139-tool legacy profile remains available.
+Current release: **v0.10.3** adds an installer for the wx assert guard so that
+scripts you run yourself with KiCad's bundled python never block on a dialog.
+Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
+remains available.
+
+## What's new in v0.10.3
+
+- **`kicad-mcp-wxguard`**: KiCad 10 shows a modal wxWidgets debug alert for
+  deprecated pcbnew calls such as `PCB_VIA.GetWidth()` without a layer. The
+  dialog waits for a click, so an unattended run stalls indefinitely. The MCP
+  server has suppressed it for its own scripts since v0.10.2; this release adds
+  an installer for scripts you launch directly:
+
+  ```
+  kicad-mcp-wxguard --install
+  # PowerShell: $env:PYTHONPATH = "$HOME\.kicad-mcp\pysite"
+  # bash:       export PYTHONPATH="$HOME/.kicad-mcp/pysite"
+  ```
+
+  The command writes `sitecustomize.py` into that folder (override with
+  `--dir` or `KICAD_MCP_PYSITE`) and prints the `PYTHONPATH` line. `--remove`
+  deletes it and `--path` prints the location.
 
 ## What's new in v0.10.2
 
@@ -213,7 +232,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3",
           "kicad-mcp"
         ]
       }
@@ -224,7 +243,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.10.2` to track the latest commits.
+instead of `@v0.10.3` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -238,14 +257,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.2"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.10.3"
 ```
 
 ### Local development
