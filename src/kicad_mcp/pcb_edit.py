@@ -687,7 +687,29 @@ print(json.dumps(out))
 
 """
 
-_BATCH_SCRIPT = r"""
+# Runs inside KiCad's Python, which may not see the host path of a library:
+# the KiCad Flatpak mounts its footprint libraries under its own root.  Only
+# libraries from a global root are remapped; a missing project library must
+# fail instead of silently loading a stock library with the same name.
+_FP_LIB_HELPER = r"""
+import os
+
+
+def fp_lib_path(op):
+    lib_path = op["lib_path"]
+    if os.path.isdir(lib_path) or not op.get("global_lib"):
+        return lib_path
+    name = os.path.basename(os.path.normpath(lib_path))
+    for root in (os.environ.get("KICAD10_FOOTPRINT_DIR"),
+                 "/app/extensions/Library/footprints",  # Flatpak org.kicad.KiCad
+                 "/usr/share/kicad/footprints"):
+        candidate = os.path.join(root, name) if root else ""
+        if candidate and os.path.isfile(os.path.join(candidate, op["name"] + ".kicad_mod")):
+            return candidate
+    return lib_path
+"""
+
+_BATCH_SCRIPT = _FP_LIB_HELPER + r"""
 import json, math, re, sys, traceback
 import pcbnew
 
@@ -1031,9 +1053,10 @@ def apply(op):
     if kind == "replace_footprint":
         old = find_fp(op["ref"])
         io = pcbnew.PCB_IO_KICAD_SEXPR()
-        new = io.FootprintLoad(op["lib_path"], op["name"])
+        lib_path = fp_lib_path(op)
+        new = io.FootprintLoad(lib_path, op["name"])
         if new is None:
-            raise ValueError("footprint_load_failed: {} {}".format(op["lib_path"], op["name"]))
+            raise ValueError("footprint_load_failed: {} {}".format(lib_path, op["name"]))
         new.SetFPIDAsString(op.get("lib_id") or op["name"])
         new.SetReference(old.GetReference())
         new.SetValue(old.GetValue() if op.get("keep_value", True) else str(op.get("value", old.GetValue())))
@@ -1070,9 +1093,10 @@ def apply(op):
                 "layer": pcbnew.LayerName(target_layer)}
     if kind == "place_footprint":
         io = pcbnew.PCB_IO_KICAD_SEXPR()
-        fp = io.FootprintLoad(op["lib_path"], op["name"])
+        lib_path = fp_lib_path(op)
+        fp = io.FootprintLoad(lib_path, op["name"])
         if fp is None:
-            raise ValueError("footprint_load_failed: {} {}".format(op["lib_path"], op["name"]))
+            raise ValueError("footprint_load_failed: {} {}".format(lib_path, op["name"]))
         fp.SetFPIDAsString(op.get("lib_id") or op["name"])
         fp.SetReference(str(op["reference"]))
         fp.SetValue(str(op.get("value", "")))
@@ -2222,6 +2246,19 @@ def _resolve_footprint_op(op: dict, pcb: Path) -> dict:
     )
 
 
+def _mark_global_footprint_lib(op: dict) -> dict:
+    """Flag a footprint library from a global root for ``fp_lib_path``."""
+    if op.get("kind") not in ("replace_footprint", "place_footprint") or not op.get("lib_path"):
+        return op
+    from . import library
+
+    roots = {root.resolve() for root in library.footprint_dirs()}
+    # Resolve the root, not the .pretty itself: it may be a symlink elsewhere.
+    if Path(op["lib_path"]).expanduser().absolute().parent.resolve() in roots:
+        return {**op, "global_lib": True}
+    return op
+
+
 def pcb_batch(
     pcb_path: str | Path,
     operations: list[dict],
@@ -2253,7 +2290,8 @@ def pcb_batch(
                 {
                     "pcb": str(staging),
                     "operations": [
-                        _resolve_footprint_op(op, pcb) for op in operations
+                        _mark_global_footprint_lib(_resolve_footprint_op(op, pcb))
+                        for op in operations
                     ],
                     "dry_run": bool(dry_run),
                     "refill": bool(refill),
