@@ -95,6 +95,7 @@ def _write_manifest(
     pcb: Path,
     sch: Path | None,
     exports: dict,
+    variant: str | None = None,
 ) -> dict:
     files = _collect_files(out_dir, exclude={"manifest.json"})
     checks = _gerber_check(out_dir, layers)
@@ -102,6 +103,7 @@ def _write_manifest(
         "schema": "kicad-mcp-manufacturing-manifest/v1",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "profile": profile,
+        "variant": variant,
         "kicad_cli": kicad_cli._version(),
         "layers": layers,
         "source": {
@@ -151,6 +153,12 @@ def manufacturing_profile(
     include_bom: bool = True,
     include_cpl: bool = True,
     refill_first: bool = False,
+    variant: str | None = None,
+    include_ipc2581: bool = False,
+    include_odb: bool = False,
+    include_ipcd356: bool = False,
+    include_svg: bool = False,
+    include_dxf: bool = False,
 ) -> dict:
     pcb = paths.normalize_path(pcb_path)
     if not pcb.is_file():
@@ -180,6 +188,7 @@ def manufacturing_profile(
         out_dir / "gerbers",
         layers=layer_text,
         profile="standard",
+        variant=variant,
     )
     exports["drill"] = kicad_cli.export_drill(
         pcb,
@@ -188,7 +197,9 @@ def manufacturing_profile(
         generate_report=True,
         report_path=out_dir / "drill-report.txt",
     )
-    exports["pos"] = kicad_cli.export_pos(pcb, out_dir / f"{stem}-pos.csv")
+    exports["pos"] = kicad_cli.export_pos(
+        pcb, out_dir / f"{stem}-pos.csv", variant=variant
+    )
     bom_path = out_dir / f"{stem}-bom.csv"
     if include_bom and sch is not None:
         exports["bom"] = kicad_cli.export_bom(
@@ -196,6 +207,7 @@ def manufacturing_profile(
             bom_path,
             exclude_power=True,
             exclude_dnp=True,
+            variant=variant,
         )
     if include_cpl:
         exports["cpl"] = cpl.export_cpl(
@@ -206,17 +218,42 @@ def manufacturing_profile(
             rotation_map_path=cpl.default_rotation_map(pcb),
         )
     if include_step:
-        exports["step"] = kicad_cli.export_step(pcb, out_dir / f"{stem}.step")
+        exports["step"] = kicad_cli.export_step(
+            pcb, out_dir / f"{stem}.step", variant=variant
+        )
     if include_pdf:
         exports["pcb_pdf"] = kicad_cli.export_pdf(
             pcb,
             out_dir / f"{stem}-pcb.pdf",
             layers=layer_text,
+            variant=variant,
         )
         if sch is not None:
             exports["sch_pdf"] = kicad_cli.export_pdf(sch, out_dir / f"{stem}-sch.pdf")
+    if include_ipc2581:
+        exports["ipc2581"] = kicad_cli.export_ipc2581(
+            pcb, out_dir / f"{stem}-ipc2581.xml", variant=variant
+        )
+    if include_odb:
+        exports["odb"] = kicad_cli.export_odb(
+            pcb, out_dir / f"{stem}-odb.zip", variant=variant
+        )
+    if include_ipcd356:
+        exports["ipcd356"] = kicad_cli.export_ipcd356(
+            pcb, out_dir / f"{stem}-ipcd356.d356"
+        )
+    if include_svg:
+        exports["svg"] = kicad_cli.export_svg(
+            pcb, out_dir / "svg", layers=layer_text, variant=variant
+        )
+    if include_dxf:
+        exports["dxf"] = kicad_cli.export_dxf(
+            pcb, out_dir / "dxf", layers=layer_text, variant=variant
+        )
 
-    manifest = _write_manifest(out_dir, profile, layers, pcb, sch, exports)
+    manifest = _write_manifest(
+        out_dir, profile, layers, pcb, sch, exports, variant=variant
+    )
     return {
         "ok": True,
         "output_dir": str(out_dir),
@@ -225,6 +262,7 @@ def manufacturing_profile(
         "checks": manifest["checks"],
         "files": manifest["files"],
         "exports": exports,
+        "variant": variant,
     }
 
 

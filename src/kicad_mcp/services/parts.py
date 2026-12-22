@@ -5,13 +5,14 @@ from __future__ import annotations
 import time
 
 from .. import bom as bom_lib, paths, sourcing
-from ..parts import parametric
+from ..parts import library_db, parametric
 from ..parts.http import RateLimitedSession
-from ..parts.sites import digikey, icmart, lcsc
+from ..parts.sites import digikey, icmart, jlcpcb, lcsc
 
 _DK_SESSION = digikey.make_session()
 _IC_SESSION: RateLimitedSession = icmart.make_session()
 _LC_SESSION: RateLimitedSession = lcsc.make_session()
+_JLC_SESSION: RateLimitedSession = jlcpcb.make_session()
 
 _SITES = ("digikey", "icmart", "lcsc", "all")
 _RETRY_DELAY = 0.6
@@ -86,26 +87,7 @@ def _filter_requirements(
 
 
 def _item_matches_requirements(item: dict, req: dict) -> bool:
-    category = req.get("category")
-    text = parametric.candidate_text(item).lower()
-    kind = category if category in ("resistor", "capacitor", "inductor") else None
-    if category and not kind:
-        if category not in text:
-            return False
-    ok, _, _ = parametric.evaluate_candidate(
-        item,
-        kind=kind,
-        package=req.get("package"),
-        resistance=req.get("resistance"),
-        capacitance=req.get("capacitance"),
-        inductance=req.get("inductance"),
-        tolerance_pct=req.get("tolerance_pct"),
-        power_w=req.get("power_w"),
-        voltage_v=req.get("voltage_v"),
-        current_a=req.get("current_a"),
-        mpn=req.get("mpn"),
-    )
-    return ok
+    return parametric.matches_requirements(item, req)
 
 
 def _filter_result(result: dict, req: dict, limit: int) -> dict:
@@ -179,6 +161,63 @@ def _with_retry(call, retries: int, site: str) -> dict:
     return last
 
 
+def _apply_basic_db(
+    result: dict,
+    *,
+    basic_only: bool,
+    prefer_basic: bool,
+    db_path: str | None = None,
+) -> dict:
+    """Filter/reorder LCSC candidates using the local JLCPCB class database."""
+    if result.get("status") == "error" or "items" not in result:
+        return result
+    items = list(result.get("items") or [])
+    if not items:
+        return result
+    codes = [str(item.get("code") or "").upper() for item in items if item.get("code")]
+    classes = library_db.part_class_map(codes, db_path=db_path)
+    out = dict(result)
+    if basic_only:
+        known_basic = set(library_db.basic_codes(db_path=db_path))
+        if not known_basic:
+            warnings = list(out.get("warnings") or [])
+            warnings.append(
+                "basic_filter_unavailable: parts database has no Basic catalog; "
+                "run parts_db(action='sync_basic') first"
+            )
+            out["warnings"] = warnings
+        else:
+            kept = [
+                item
+                for item in items
+                if str(item.get("code") or "").upper() in known_basic
+            ]
+            out["filtered_out"] = len(items) - len(kept)
+            out["items"] = kept
+            if out.get("status") == "ok" and not kept:
+                out["status"] = "no_results"
+            items = kept
+    if prefer_basic and items:
+        annotated: list[dict] = []
+        for item in items:
+            code = str(item.get("code") or "").upper()
+            info = classes.get(code) or {}
+            entry = dict(item)
+            if info:
+                entry["jlcpcb_class"] = info.get("jlcpcb_class")
+                entry["jlcpcb_stock"] = info.get("jlcpcb_stock")
+                entry["jlcpcb_last_checked"] = info.get("last_jlcpcb_at")
+            annotated.append(entry)
+        annotated.sort(
+            key=lambda item: (
+                0 if item.get("jlcpcb_class") == "Basic" else 1,
+                str(item.get("code") or ""),
+            )
+        )
+        out["items"] = annotated
+    return out
+
+
 def search(
     query: str = "",
     site: str = "digikey",
@@ -195,12 +234,16 @@ def search(
     voltage_v: float | str | None = None,
     current_a: float | str | None = None,
     mpn: str | None = None,
+    basic_only: bool = False,
+    prefer_basic: bool = True,
 ) -> dict:
     """Search a vendor, or look up one LCSC code exactly with ``code``.
 
     ``status`` is ``ok``, ``no_results`` or ``error``; an unavailable backend is
     never reported as an empty search. Optional parametric filters are applied
-    to the returned candidates before the result is reported.
+    to the returned candidates before the result is reported. ``basic_only``
+    and ``prefer_basic`` use the local SQLite JLCPCB class database when it
+    has been populated with ``parts_db(action="sync_basic")``.
     """
     site = site.lower().strip()
     if site not in _SITES:
@@ -217,13 +260,20 @@ def search(
                 "error": f"{type(exc).__name__}: {exc}",
                 "items": [],
             }
-        return {
+        result = {
             "site": "lcsc",
             "query": code,
             "status": "ok",
             "source": "product",
             "items": [detail],
         }
+        if basic_only or prefer_basic:
+            result = _apply_basic_db(
+                result,
+                basic_only=basic_only,
+                prefer_basic=prefer_basic,
+            )
+        return result
 
     raw_filters = {
         "package": package,
@@ -255,11 +305,17 @@ def search(
             )
         return lcsc.search(_LC_SESSION, effective_query, fetch_limit)
 
-    def finalize(result: dict, filter_limit: int = limit) -> dict:
-        if not filtered or req is None:
-            return result
-        out = _filter_result(result, req, filter_limit)
-        out["filters"] = {key: value for key, value in req.items() if value is not None}
+    def finalize(result: dict, filter_limit: int = limit, *, lcsc: bool = False) -> dict:
+        out = result
+        if filtered and req is not None:
+            out = _filter_result(out, req, filter_limit)
+            out["filters"] = {key: value for key, value in req.items() if value is not None}
+        if lcsc and (basic_only or prefer_basic):
+            out = _apply_basic_db(
+                out,
+                basic_only=basic_only,
+                prefer_basic=prefer_basic,
+            )
         return out
 
     if site == "digikey":
@@ -279,7 +335,10 @@ def search(
             )
         )
     if site == "lcsc":
-        return finalize(_with_retry(lcsc_call, retries, "lcsc"))
+        return finalize(
+            _with_retry(lcsc_call, retries, "lcsc"),
+            lcsc=True,
+        )
 
     results = {
         "digikey": finalize(
@@ -296,7 +355,10 @@ def search(
                 "icmart",
             )
         ),
-        "lcsc": finalize(_with_retry(lcsc_call, retries, "lcsc")),
+        "lcsc": finalize(
+            _with_retry(lcsc_call, retries, "lcsc"),
+            lcsc=True,
+        ),
     }
     statuses = {entry.get("status") for entry in results.values()}
     overall = "ok" if "ok" in statuses else (
@@ -334,3 +396,121 @@ def bom(
             verify_details=bool(verify_details),
         )
     raise ValueError("action must be validate, enrich, jlc or orderability")
+
+
+def database(
+    action: str = "status",
+    path: str = "",
+    project: str | None = None,
+    lcsc_code: str | None = None,
+    codes: list[str] | None = None,
+    refs: str = "",
+    value: str = "",
+    footprint: str = "",
+    qty: int = 1,
+    query: str = "",
+    db_path: str | None = None,
+    package: str | None = None,
+    category: str | None = None,
+    resistance: float | str | None = None,
+    capacitance: float | str | None = None,
+    inductance: float | str | None = None,
+    tolerance_pct: float | str | None = None,
+    power_w: float | str | None = None,
+    voltage_v: float | str | None = None,
+    current_a: float | str | None = None,
+    mpn: str | None = None,
+    basic_only: bool = False,
+    in_stock: bool = False,
+    min_stock: int = 0,
+    used_only: bool = False,
+    limit: int = 20,
+    refresh: bool = False,
+) -> dict:
+    """Manage the local SQLite JLCPCB/LCSC parts library."""
+    action = action.lower().strip()
+    if action == "status":
+        return library_db.status(db_path)
+    if action == "sync_basic":
+        return library_db.sync_basic(db_path=db_path, session=_JLC_SESSION)
+    if action == "import_bom":
+        if not str(path or "").strip():
+            raise ValueError("path (BOM CSV) is required for import_bom")
+        return library_db.import_bom(
+            paths.normalize_path(path),
+            project=project,
+            refresh=bool(refresh),
+            db_path=db_path,
+            jlc_session=_JLC_SESSION,
+            lcsc_session=_LC_SESSION,
+        )
+    if action == "record":
+        if not str(lcsc_code or "").strip():
+            raise ValueError("lcsc_code is required for record")
+        return library_db.record_use(
+            lcsc_code,
+            project=project,
+            refs=refs,
+            value=value,
+            footprint=footprint,
+            qty=qty,
+            refresh=bool(refresh),
+            db_path=db_path,
+            jlc_session=_JLC_SESSION,
+            lcsc_session=_LC_SESSION,
+        )
+    if action == "refresh":
+        targets = [code for code in (codes or []) if str(code or "").strip()]
+        if lcsc_code:
+            targets.insert(0, lcsc_code)
+        if not targets:
+            raise ValueError("lcsc_code or codes is required for refresh")
+        return library_db.refresh_codes(
+            targets,
+            db_path=db_path,
+            jlc_session=_JLC_SESSION,
+            lcsc_session=_LC_SESSION,
+        )
+    if action == "search":
+        raw_filters = {
+            "package": package,
+            "category": category,
+            "resistance": resistance,
+            "capacitance": capacitance,
+            "inductance": inductance,
+            "tolerance_pct": tolerance_pct,
+            "power_w": power_w,
+            "voltage_v": voltage_v,
+            "current_a": current_a,
+            "mpn": mpn,
+        }
+        filtered = any(value not in (None, "") for value in raw_filters.values())
+        req = _filter_requirements(**raw_filters) if filtered else None
+        return library_db.search_parts(
+            query=query,
+            db_path=db_path,
+            requirements=req,
+            basic_only=bool(basic_only),
+            in_stock=bool(in_stock),
+            min_stock=int(min_stock or 0),
+            used_only=bool(used_only),
+            project=project,
+            limit=limit,
+        )
+    if action == "get":
+        if not str(lcsc_code or "").strip():
+            raise ValueError("lcsc_code is required for get")
+        target = library_db.normalize_code(lcsc_code)
+        if not target:
+            raise ValueError(f"Invalid LCSC part number: {lcsc_code!r}")
+        part = library_db.get_part(target, db_path=db_path)
+        return {
+            "ok": True,
+            "db_path": str(library_db.resolve_db_path(db_path)),
+            "lcsc_code": target,
+            "found": part is not None,
+            "part": part,
+        }
+    raise ValueError(
+        "action must be status, sync_basic, import_bom, record, refresh, search or get"
+    )

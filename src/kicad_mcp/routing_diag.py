@@ -286,19 +286,24 @@ def explain_unconnected(
 
     target = None
     net_name = None
-    for pad in sexpr.get_all(fp, "pad"):
+    wanted_pad = str(pad)
+    for pad_node in sexpr.get_all(fp, "pad"):
         num = None
-        for child in pad[1:]:
+        for child in pad_node[1:]:
             if isinstance(child, str):
                 num = child
                 break
-        net_node = sexpr.get_first(pad, "net")
-        net_name = str(net_node[1]) if net_node and len(net_node) > 1 else None
-        if num == pad:
-            at = _at_xy(pad)
-            size = sexpr.get_first(pad, "size")
-            target = {"pad": pad, "at": at}
-            break
+        if num != wanted_pad:
+            continue
+        net_node = sexpr.get_first(pad_node, "net")
+        if net_node and len(net_node) > 2:
+            net_name = str(net_node[2])
+        elif net_node and len(net_node) > 1:
+            net_name = str(net_node[1])
+        else:
+            net_name = None
+        target = {"pad": wanted_pad, "at": _at_xy(pad_node)}
+        break
     if target is None or target["at"] is None:
         raise ValueError(f"pad not found: {ref}.{pad}")
 

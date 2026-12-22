@@ -376,3 +376,67 @@ def library_sync(
             ),
         },
     }
+
+
+def update_from_library(
+    pcb_path: str | Path,
+    refs: list[str] | None = None,
+    dry_run: bool = True,
+    backup: bool = True,
+    expected_revision: str | None = None,
+) -> dict:
+    """Replace out-of-sync board footprints with their library definitions.
+
+    Uses the same structural comparison as :func:`library_sync`; only
+    ``out_of_sync`` footprints with a resolved library file are replaced.
+    Existing position, orientation, layer, value and pad nets are preserved by
+    the ``replace_footprint`` transaction.
+    """
+    from .. import pcb_edit
+
+    pcb = paths.normalize_path(pcb_path)
+    compare = library_sync(pcb, refs=refs)
+    ops = []
+    skipped = []
+    for row in compare.get("results", []):
+        if row.get("status") != "out_of_sync":
+            continue
+        library_path = row.get("library_path")
+        if not library_path:
+            skipped.append({"ref": row["reference"], "reason": "no_library_path"})
+            continue
+        path = Path(library_path)
+        ops.append(
+            {
+                "kind": "replace_footprint",
+                "ref": row["reference"],
+                "lib_path": str(path.parent),
+                "name": path.stem,
+                "lib_id": row.get("resolved_lib_id") or row.get("lib_id"),
+                "keep_value": True,
+                "transfer_nets": True,
+            }
+        )
+    result = {
+        "ok": bool(compare.get("ok")) or bool(ops),
+        "checked": compare.get("checked"),
+        "out_of_sync_refs": compare.get("out_of_sync_refs"),
+        "planned_refs": [op["ref"] for op in ops],
+        "skipped": skipped,
+        "dry_run": bool(dry_run),
+    }
+    if not ops:
+        result["changed"] = False
+        result["note"] = "all resolved footprints are already in sync"
+        return result
+    batch = pcb_edit.pcb_batch(
+        pcb,
+        ops,
+        dry_run=dry_run,
+        backup=backup,
+        expected_revision=expected_revision,
+    )
+    result["batch"] = batch
+    result["ok"] = bool(result["ok"]) and bool(batch.get("ok"))
+    result["changed"] = bool(batch.get("ok")) and not dry_run
+    return result

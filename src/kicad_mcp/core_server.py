@@ -18,11 +18,16 @@ from fastmcp.resources import ResourceSecurity
 from . import __version__
 from . import (
     autoroute,
+    backup,
+    forward_sync,
     geometry,
+    ipc,
     kicad_cli,
     legacy,
+    length_audit as length_audit_lib,
     paths,
     pcb_edit,
+    routing_diag,
     sch_edit as sch_edit_lib,
 )
 from .adapters.cache import DEFAULT_CACHE
@@ -30,6 +35,7 @@ from .adapters import metrics
 from .services import autoroute as autoroute_service
 from .services import audit as audit_service
 from .services import board as board_service
+from .services import design_rules as design_rules_service
 from .services import library_sync as library_sync_service
 from .services import manufacturing as manufacturing_service
 from .services import parts as parts_service
@@ -55,6 +61,12 @@ WRITE = {
     "openWorldHint": False,
 }
 READ_ONLY_NET = {**READ_ONLY, "openWorldHint": True}
+PARTS_DB = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 CORE_TOOL_COUNT = len(legacy.CORE_TOOLS)
 _CACHE = DEFAULT_CACHE
@@ -137,6 +149,7 @@ def system_capabilities() -> dict:
             "autoroute_board",
             "fix_drc",
         ],
+        "board_edit_ops": pcb_edit.PCB_EDIT_OPS,
     }
 
 
@@ -221,11 +234,26 @@ def render_pcb(
     zoom: float | None = None,
     pivot: str | None = None,
     preset: str | None = None,
+    pan: str | None = None,
+    rotate: str | None = None,
+    variant: str | None = None,
+    perspective: bool = False,
+    floor: bool = False,
+    use_board_stackup_colors: bool = False,
+    light_top: str | None = None,
+    light_bottom: str | None = None,
+    light_side: str | None = None,
+    light_camera: str | None = None,
+    light_side_elevation: float | None = None,
+    define_vars: dict[str, str] | None = None,
 ) -> dict:
     """Render a PCB to PNG via kicad-cli (3D view).
 
     ``side`` is top/bottom/left/right/front/back. ``pivot`` is the board-centre
     offset in centimetres (``X,Y,Z``) and ``zoom`` scales the camera for close-ups.
+    ``pan``/``rotate`` use ``X,Y,Z``; ``perspective``/``floor``/
+    ``use_board_stackup_colors`` toggle render modes; ``light_*`` accept
+    ``R,G,B`` or a single 0-1 value; ``variant`` renders a design variant.
     """
     return kicad_cli.render_pcb(
         _resolve(pcb_path),
@@ -238,6 +266,123 @@ def render_pcb(
         zoom=zoom,
         pivot=pivot,
         preset=preset,
+        pan=pan,
+        rotate=rotate,
+        variant=variant,
+        perspective=perspective,
+        floor=floor,
+        use_board_stackup_colors=use_board_stackup_colors,
+        light_top=light_top,
+        light_bottom=light_bottom,
+        light_side=light_side,
+        light_camera=light_camera,
+        light_side_elevation=light_side_elevation,
+        define_vars=define_vars,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def render_schematic(
+    schematic_path: str,
+    output_path: str | None = None,
+    format: str = "svg",
+    variant: str | None = None,
+    black_and_white: bool = False,
+    exclude_drawing_sheet: bool = False,
+    theme: str | None = None,
+    pages: str | None = None,
+    draw_hop_over: bool = False,
+) -> dict:
+    """Export a schematic to SVG, PDF, DXF or PostScript via kicad-cli.
+
+    SVG/DXF/PS write one file per sheet into an output directory; PDF writes
+    one file. ``variant`` selects a design variant, ``pages`` is a comma list
+    such as ``"1,3"`` for multi-sheet schematics.
+    """
+    return kicad_cli.export_schematic_figure(
+        _resolve(schematic_path),
+        output_path=_resolve(output_path) if output_path else None,
+        format=format,
+        variant=variant,
+        black_and_white=black_and_white,
+        exclude_drawing_sheet=exclude_drawing_sheet,
+        theme=theme,
+        pages=pages,
+        draw_hop_over=draw_hop_over,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def import_board(
+    input_path: str,
+    output_path: str | None = None,
+    format: str = "auto",
+    report_format: str = "none",
+    report_file: str | None = None,
+) -> dict:
+    """Import a non-KiCad board to ``.kicad_pcb`` (Altium, Eagle, PADS, ...).
+
+    ``format`` is auto, pads, altium, eagle, cadstar, fabmaster, pcad or
+    solidworks. The input file is never overwritten; the default output is the
+    input path with a ``.kicad_pcb`` suffix. Review the imported board with
+    ``board_validate`` before editing.
+    """
+    return kicad_cli.import_pcb(
+        _resolve(input_path),
+        output_path=_resolve(output_path) if output_path else None,
+        format=format,
+        report_format=report_format,
+        report_file=_resolve(report_file) if report_file else None,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def upgrade_kicad_file(
+    input_path: str,
+    kind: str | None = None,
+    output_path: str | None = None,
+    force: bool = False,
+    in_place: bool = False,
+    confirm: bool = False,
+) -> dict:
+    """Upgrade or convert a KiCad file/library to the current format.
+
+    ``kind`` is inferred from the path when omitted: pcb (``.kicad_pcb``), sch
+    (``.kicad_sch``), fp (``.kicad_mod``/``.pretty``) or sym (``.kicad_sym``).
+    Board/schematic upgrades write an upgraded copy to ``output_path`` (or use
+    ``in_place=True`` with a backup and confirm). Footprint/symbol upgrades
+    accept legacy and non-KiCad formats (Altium, Eagle, EasyEDA, ...) and
+    always require ``output_path``.
+    """
+    if in_place:
+        _require_confirm(confirm, "upgrade_kicad_file")
+    return kicad_cli.upgrade_file(
+        _resolve(input_path),
+        kind=kind,
+        output_path=_resolve(output_path) if output_path else None,
+        force=force,
+        in_place=in_place,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def run_jobset(
+    project_file: str,
+    job_file: str | None = None,
+    output: str | None = None,
+    stop_on_error: bool = False,
+) -> dict:
+    """Run a KiCad jobset (``.kicad_jobset``) against a project file.
+
+    ``output`` selects one destination by description or ID; omit it to run
+    every destination. Output files are written by KiCad according to the
+    jobset definition.
+    """
+    return kicad_cli.run_jobset(
+        _resolve(project_file),
+        job_file=_resolve(job_file) if job_file else None,
+        output=output,
+        stop_on_error=stop_on_error,
     )
 
 
@@ -254,16 +399,24 @@ def board_edit(
 ) -> dict:
     """Apply PCB operations in one transaction (dry-run, revision guard, backup).
 
-    Text, silkscreen and fiducial helpers usable as operation kinds:
-    ``add_text`` / ``add_board_text``, ``update_text``, ``delete_text`` /
-    ``delete_board_text``, ``move_footprint_silk`` (``direction="to_fab"`` or
-    ``"from_fab"``), ``set_footprint_fields_style`` (bulk reference/value
-    layer/visibility), ``set_ref_visible``, ``place_fiducial`` and
-    ``add_keepout_circle``. Via helpers: ``set_via_size`` (``uuids`` or
-    ``net``, ``diameter``, ``drill`` in mm) and ``resize_via_uuid``.
     With ``verify=True`` a compact board_validate summary is returned in
     ``post_validation`` after commit; ``refill=True`` refills copper zones
-    after the edit.
+    after the edit. Supported operation ``kind`` values (full descriptions in
+    ``system_capabilities()["board_edit_ops"]``): add_tracks, add_arc_track,
+    add_via (through/blind/buried/micro, optional backdrill), delete_tracks,
+    trim_track, set_track, set_track_width, widen_net, clear_routing,
+    set_via_size, resize_via_uuid, set_pad_net, set_pad_properties (size,
+    shape, drill, mask/paste margins, post_machining), set_pads_zone_connection,
+    place_footprint, replace_footprint, replace_footprints, delete_footprint,
+    move_footprint, move_footprints, snap_footprints_to_grid,
+    set_footprint_value, set_footprint_fields, set_footprint_fields_style,
+    move_footprint_silk, set_ref_visible, set_footprint_attributes,
+    set_footprint_lib_id, place_fiducial, add_mounting_hole, set_board_outline,
+    add_graphic, add_board_text (alias add_text), update_text, move_board_text,
+    delete_board_text (alias delete_text), set_zone_connection, add_zone,
+    set_zone_priority, edit_zone_polygon, delete_zone, delete_zone_uuid,
+    remove_islands, add_keepout, add_keepout_circle, refill,
+    predict_width_impact, replicate_channel.
     """
     return pcb_edit.pcb_batch(
         _resolve(pcb_path),
@@ -537,12 +690,20 @@ def manufacturing_build(
     include_cpl: bool = True,
     refill_first: bool = False,
     verify_after_build: bool = False,
+    variant: str | None = None,
+    include_ipc2581: bool = False,
+    include_odb: bool = False,
+    include_ipcd356: bool = False,
+    include_svg: bool = False,
+    include_dxf: bool = False,
     confirm: bool = False,
 ) -> dict:
     """Build a coherent manufacturing package and a zip of the output directory.
 
     Set ``verify_after_build`` to run the manifest/CPL verification in the same
-    call instead of a second round trip.
+    call instead of a second round trip. ``variant`` passes ``--variant`` to
+    kicad-cli for variant-aware outputs. Optional outputs: ``include_ipc2581``,
+    ``include_odb``, ``include_ipcd356``, ``include_svg`` and ``include_dxf``.
     """
     _require_confirm(confirm, "manufacturing_build")
     return manufacturing_service.build(
@@ -556,6 +717,12 @@ def manufacturing_build(
         include_cpl=include_cpl,
         refill_first=refill_first,
         verify_after_build=verify_after_build,
+        variant=variant,
+        include_ipc2581=include_ipc2581,
+        include_odb=include_odb,
+        include_ipcd356=include_ipcd356,
+        include_svg=include_svg,
+        include_dxf=include_dxf,
     )
 
 
@@ -620,6 +787,12 @@ def manufacturing_release(
     cpl_path: str | None = None,
     bom_path: str | None = None,
     fabricator: str = "jlcpcb",
+    variant: str | None = None,
+    include_ipc2581: bool = False,
+    include_odb: bool = False,
+    include_ipcd356: bool = False,
+    include_svg: bool = False,
+    include_dxf: bool = False,
     confirm: bool = False,
 ) -> dict:
     """Build and verify a manufacturing release package in one call."""
@@ -637,6 +810,12 @@ def manufacturing_release(
         cpl_path=_resolve(cpl_path) if cpl_path else None,
         bom_path=_resolve(bom_path) if bom_path else None,
         fabricator=fabricator,
+        variant=variant,
+        include_ipc2581=include_ipc2581,
+        include_odb=include_odb,
+        include_ipcd356=include_ipcd356,
+        include_svg=include_svg,
+        include_dxf=include_dxf,
     )
 
 
@@ -794,6 +973,8 @@ def parts_search(
     voltage_v: float | str | None = None,
     current_a: float | str | None = None,
     mpn: str | None = None,
+    basic_only: bool = False,
+    prefer_basic: bool = True,
 ) -> dict:
     """Search DigiKey Korea, IC Mart or LCSC (site='all' queries every site).
 
@@ -803,7 +984,11 @@ def parts_search(
     filters (``package``, ``category``, ``resistance``, ``capacitance``,
     ``inductance``, ``tolerance_pct``, ``power_w``, ``voltage_v``,
     ``current_a``, ``mpn``) are verified against candidate descriptions so
-    unrelated parts are excluded.
+    unrelated parts are excluded. ``basic_only`` filters LCSC results to
+    JLCPCB Basic parts stored in the local SQLite parts DB; ``prefer_basic``
+    puts Basic parts first. Populate the DB with
+    ``parts_db(action="sync_basic")`` first; otherwise a
+    ``basic_filter_unavailable`` warning is returned.
     """
     return parts_service.search(
         query,
@@ -821,6 +1006,94 @@ def parts_search(
         voltage_v=voltage_v,
         current_a=current_a,
         mpn=mpn,
+        basic_only=basic_only,
+        prefer_basic=prefer_basic,
+    )
+
+
+@mcp.tool(annotations=PARTS_DB)
+def parts_db(
+    action: str = "status",
+    path: str = "",
+    project: str | None = None,
+    lcsc_code: str | None = None,
+    codes: list[str] | None = None,
+    refs: str = "",
+    value: str = "",
+    footprint: str = "",
+    qty: int = 1,
+    query: str = "",
+    db_path: str | None = None,
+    package: str | None = None,
+    category: str | None = None,
+    resistance: float | str | None = None,
+    capacitance: float | str | None = None,
+    inductance: float | str | None = None,
+    tolerance_pct: float | str | None = None,
+    power_w: float | str | None = None,
+    voltage_v: float | str | None = None,
+    current_a: float | str | None = None,
+    mpn: str | None = None,
+    basic_only: bool = False,
+    in_stock: bool = False,
+    min_stock: int = 0,
+    used_only: bool = False,
+    limit: int = 20,
+    refresh: bool = False,
+) -> dict:
+    """Persistent SQLite parts library for JLCPCB/LCSC and project usage.
+
+    Actions:
+    - ``status``: database path, counts (Basic/Extended/Unknown), usage and
+      last sync timestamps.
+    - ``sync_basic``: fetch all active JLCPCB Basic parts and upsert them
+      (network, ~351 parts).
+    - ``import_bom``: import a BOM CSV (``path``) and record per-project usage;
+      accepts Refs/Designator, LCSC Part/LCSC Part #/Supplier Part, Value,
+      Footprint, Qty columns. ``refresh=True`` also fetches current JLCPCB and
+      LCSC metadata for every unique code.
+    - ``record``: record one part use (``lcsc_code``, ``project``, refs/value/
+      footprint/qty); ``refresh=True`` fetches current metadata.
+    - ``refresh``: refresh one code (``lcsc_code``) or a list (``codes``) from
+      JLCPCB and LCSC; missing LCSC retail listings do not erase JLCPCB data.
+    - ``search``: offline search with the same parametric filters as
+      ``parts_search`` plus ``basic_only``, ``in_stock``, ``min_stock``,
+      ``used_only`` and ``project``; results are ranked Basic first, then
+      stock and usage.
+    - ``get``: one part with price tiers, parameters and usage history.
+
+    The default database is ``data/parts.sqlite3`` in a source checkout or
+    the platform user data directory for installed packages; override with
+    ``KICAD_MCP_PARTS_DB`` or ``db_path``.
+    """
+    return parts_service.database(
+        action=action,
+        path=path,
+        project=project,
+        lcsc_code=lcsc_code,
+        codes=codes,
+        refs=refs,
+        value=value,
+        footprint=footprint,
+        qty=qty,
+        query=query,
+        db_path=db_path,
+        package=package,
+        category=category,
+        resistance=resistance,
+        capacitance=capacitance,
+        inductance=inductance,
+        tolerance_pct=tolerance_pct,
+        power_w=power_w,
+        voltage_v=voltage_v,
+        current_a=current_a,
+        mpn=mpn,
+        basic_only=basic_only,
+        in_stock=in_stock,
+        min_stock=min_stock,
+        used_only=used_only,
+        limit=limit,
+        refresh=refresh,
     )
 
 
@@ -955,6 +1228,347 @@ def drc_fix_plan(
     return validation_service.drc_fix_plan(
         _resolve(pcb_path),
         _resolve(schematic_path) if schematic_path else None,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def routing_diagnose(
+    action: str = "explain_unconnected",
+    pcb_path: str = "",
+    schematic_path: str = "",
+    ref: str = "",
+    pad: str = "",
+    net: str = "GND",
+    x: float = 0.0,
+    y: float = 0.0,
+    radius_mm: float = 0.5,
+    min_gap_mm: float = 0.01,
+    max_alternatives: int = 5,
+) -> dict:
+    """Diagnose wiring and copper connectivity problems.
+
+    Actions:
+    - ``explain_unconnected`` (default): for ``pcb_path`` pad ``ref``/``pad``,
+      return the nearest same-net copper, obstacles and a connection hint.
+    - ``find_near_miss``: for ``schematic_path`` report wire/label endpoints
+      near ``x``/``y`` that almost connect within ``radius_mm``.
+    - ``suggest_stitching_vias``: list isolated ``net`` islands on ``pcb_path``
+      with stitching guidance.
+    """
+    name = str(action or "").strip().lower()
+    if name == "explain_unconnected":
+        if not pcb_path or not ref or not pad:
+            raise ValueError("explain_unconnected requires pcb_path, ref and pad")
+        result = routing_diag.explain_unconnected(
+            _resolve(pcb_path), ref, str(pad), max_alternatives=max_alternatives
+        )
+    elif name == "find_near_miss":
+        if not schematic_path:
+            raise ValueError("find_near_miss requires schematic_path")
+        result = routing_diag.find_near_miss(
+            _resolve(schematic_path), x, y, radius_mm, min_gap_mm
+        )
+    elif name == "suggest_stitching_vias":
+        if not pcb_path:
+            raise ValueError("suggest_stitching_vias requires pcb_path")
+        result = routing_diag.suggest_stitching_vias(
+            _resolve(pcb_path), net=net, max_suggestions=max_alternatives
+        )
+    else:
+        raise ValueError(
+            "unknown action: {} (use explain_unconnected, find_near_miss or "
+            "suggest_stitching_vias)".format(action)
+        )
+    return {"ok": True, "action": name, "result": result}
+
+
+@mcp.tool(annotations=WRITE)
+def backup_manage(
+    action: str = "list",
+    file_path: str = "",
+    backup_path: str | None = None,
+    confirm: bool = False,
+    expected_revision: str | None = None,
+) -> dict:
+    """List design-file backups or restore one after validation.
+
+    Actions: ``list`` ranks backups newest first with size, SHA-256 prefix,
+    parenthesis balance and inferred operation; ``restore`` verifies the backup
+    balance, preserves the current file as ``.pre_restore_*`` and restores the
+    explicit ``backup_path`` or the latest valid backup.
+    """
+    if not file_path:
+        raise ValueError("file_path is required")
+    target = _resolve(file_path)
+    name = str(action or "").strip().lower()
+    if name == "list":
+        return {"ok": True, "action": "list", **backup.list_backups(target)}
+    if name == "restore":
+        _require_confirm(confirm, "backup_manage")
+        if expected_revision and not paths.revision_matches(target, expected_revision):
+            raise RuntimeError(
+                "revision mismatch: file changed since it was read "
+                f"(expected {expected_revision})"
+            )
+        restored = backup.restore_backup(
+            target,
+            backup_path=_resolve(backup_path) if backup_path else None,
+        )
+        return {"ok": True, "action": "restore", **restored}
+    raise ValueError("unknown action: {} (use list or restore)".format(action))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def length_audit(
+    pcb_path: str,
+    nets: list[str] | None = None,
+    targets: dict | None = None,
+    diff_pairs: bool = True,
+    parse_custom_rules: bool = True,
+    include_arcs: bool = True,
+    limit: int = 100,
+) -> dict:
+    """Audit routed net lengths, differential-pair skew and length targets.
+
+    Sums straight segments and arcs per net; via barrel length is estimated
+    from the stackup (centre-to-centre of the via's outer copper layers).
+    Differential pairs are detected from ``+``/``-`` or ``P``/``N`` suffixes.
+    ``targets`` maps a net or pair base to a target mm value or
+    ``{target_mm, tolerance_mm, min_mm, max_mm}``. Simple ``length``
+    constraints in the project ``.kicad_dru`` (single net or single netclass
+    conditions) are also evaluated; compound conditions are reported as not
+    applied. Read-only.
+    """
+    return length_audit_lib.analyze(
+        _resolve(pcb_path),
+        nets=nets,
+        targets=targets,
+        diff_pairs=diff_pairs,
+        parse_custom_rules=parse_custom_rules,
+        include_arcs=include_arcs,
+        limit=limit,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def design_rules(
+    pcb_path: str,
+    action: str = "describe",
+    netclass: str | None = None,
+    fields: dict | None = None,
+    patterns: list[dict] | None = None,
+    assignments: dict | None = None,
+    rules: dict | None = None,
+    severities: dict | None = None,
+    custom_rules: str | None = None,
+    custom_rules_mode: str = "replace",
+    dry_run: bool = False,
+    backup: bool = True,
+    expected_revision: str | None = None,
+) -> dict:
+    """Read or update project design rules (``.kicad_pro`` / ``.kicad_dru``).
+
+    Actions:
+    - ``describe``: board constraints, netclasses, netclass patterns and
+      explicit assignments, DRC severities and custom-rule text.
+    - ``set_netclass``: create/update ``netclass`` with ``fields`` (clearance,
+      track_width, via_diameter, via_drill, diff_pair_width, diff_pair_gap,
+      diff_pair_via_gap, microvia_diameter, microvia_drill, priority,
+      tuning_profile, bus_width, wire_width, line_style).
+    - ``assign_nets``: ``patterns=[{netclass, pattern}]`` and/or explicit
+      ``assignments={net: netclass}`` (empty or ``Default`` removes the entry).
+    - ``set_constraints``: ``rules`` such as min_clearance, min_track_width,
+      min_via_diameter, min_via_annular_width, min_through_hole_diameter,
+      min_hole_clearance, min_hole_to_hole, min_copper_edge_clearance,
+      min_silk_clearance, min_text_height, min_text_thickness, max_error,
+      allow_blind_buried_vias, allow_microvias, use_height_for_length_calcs.
+    - ``set_severities``: ``severities={rule_type: error|warning|ignore}``.
+    - ``set_custom_rules``: replace or append (``custom_rules_mode``) the
+      ``.kicad_dru`` text after a parenthesis-balance check.
+
+    ``expected_revision`` checks the ``.kicad_pro`` revision (``describe``
+    returns it). Writes honour ``dry_run``, ``backup`` and file locking.
+    """
+    if str(action or "").strip().lower() == "describe":
+        return design_rules_service.describe(_resolve(pcb_path))
+    return design_rules_service.update(
+        _resolve(pcb_path),
+        action,
+        netclass=netclass,
+        fields=fields,
+        patterns=patterns,
+        assignments=assignments,
+        rules=rules,
+        severities=severities,
+        custom_rules=custom_rules,
+        custom_rules_mode=custom_rules_mode,
+        dry_run=dry_run,
+        backup=backup,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def footprint_sync(
+    pcb_path: str,
+    action: str = "compare",
+    refs: list[str] | None = None,
+    dry_run: bool = True,
+    backup: bool = True,
+    expected_revision: str | None = None,
+    confirm: bool = False,
+) -> dict:
+    """Compare board footprints with the library or update them from the library.
+
+    ``action="compare"`` runs the read-only structural comparison (pads, type
+    flags, 3D model refs). ``action="update"`` replaces every out-of-sync
+    resolved footprint with its library definition in one transaction, keeping
+    position, orientation, layer, value and pad nets. ``dry_run=True`` (default)
+    only reports the planned replacements; set ``dry_run=False`` to apply.
+    """
+    name = str(action or "").strip().lower()
+    pcb = _resolve(pcb_path)
+    if name == "compare":
+        return library_sync_service.library_sync(pcb, refs=refs)
+    if name == "update":
+        if not dry_run:
+            _require_confirm(confirm, "footprint_sync")
+        return library_sync_service.update_from_library(
+            pcb,
+            refs=refs,
+            dry_run=dry_run,
+            backup=backup,
+            expected_revision=expected_revision,
+        )
+    raise ValueError("unknown action: {} (use compare or update)".format(action))
+
+
+@mcp.tool(annotations=WRITE)
+def sync_from_schematic(
+    pcb_path: str,
+    schematic_path: str | None = None,
+    dry_run: bool = True,
+    place_missing: bool = True,
+    update_values: bool = False,
+    spacing_mm: float = 10.0,
+    backup: bool = True,
+    expected_revision: str | None = None,
+    confirm: bool = False,
+) -> dict:
+    """Forward-annotate board footprints and pad nets from the schematic netlist.
+
+    Plans: footprints missing on the board are placed in a temporary grid above
+    the board (``place_missing``), changed pad nets are reassigned, and value
+    differences are updated only with ``update_values=True``. Extra board
+    footprints are reported, never deleted. ``dry_run=True`` (default) returns
+    the plan and operations without writing; ``dry_run=False`` applies it in
+    one transaction and re-plans to report remaining differences.
+    """
+    pcb = _resolve(pcb_path)
+    sch = _resolve(schematic_path) if schematic_path else None
+    if not dry_run:
+        _require_confirm(confirm, "sync_from_schematic")
+    return forward_sync.sync(
+        pcb,
+        sch,
+        dry_run=dry_run,
+        place_missing=place_missing,
+        update_values=update_values,
+        backup=backup,
+        expected_revision=expected_revision,
+        spacing_mm=spacing_mm,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+def replicate_layout(
+    pcb_path: str,
+    mappings: dict[str, str],
+    net_map: dict[str, str] | None = None,
+    margin_mm: float = 2.0,
+    source_bbox: list[float] | None = None,
+    move_footprints: bool = True,
+    copy_tracks: bool = True,
+    copy_vias: bool = True,
+    dry_run: bool = True,
+    backup: bool = True,
+    expected_revision: str | None = None,
+    confirm: bool = False,
+) -> dict:
+    """Replicate a routed channel layout onto matching target footprints.
+
+    ``mappings`` maps source reference designators to target references
+    (for example ``{"U1": "U2", "R1": "R11"}``). All target footprints must sit
+    at one consistent translation from their sources. Net mapping is derived
+    from matching pad numbers (and can be extended by ``net_map``). Tracks and
+    vias on remapped source-channel nets are copied wherever they are; tracks
+    and vias on shared nets (for example GND) are copied only inside the source
+    footprint bounding box (+``margin_mm``) or an explicit
+    ``source_bbox=[x0,y0,x1,y1]``. Arc tracks and zones are not copied.
+    ``dry_run=True`` (default) reports the plan.
+    """
+    if not dry_run:
+        _require_confirm(confirm, "replicate_layout")
+    op = {
+        "kind": "replicate_channel",
+        "mappings": mappings,
+        "net_map": net_map or {},
+        "margin_mm": margin_mm,
+        "move_footprints": move_footprints,
+        "copy_tracks": copy_tracks,
+        "copy_vias": copy_vias,
+    }
+    if source_bbox is not None:
+        op["source_bbox"] = source_bbox
+    return pcb_edit.pcb_batch(
+        _resolve(pcb_path),
+        [op],
+        dry_run=dry_run,
+        backup=backup,
+        expected_revision=expected_revision,
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+def board_live(
+    action: str = "info",
+    x_mm: float = 0.0,
+    y_mm: float = 0.0,
+    tolerance_mm: float = 0.0,
+    kind: str = "tracks",
+    net: str | None = None,
+    layer: str | None = None,
+    netclass_filter: str | None = None,
+    timeout_seconds: float = 3.0,
+) -> dict:
+    """Read live state from the open KiCad PCB editor via IPC (read-only).
+
+    Requires KiCad GUI with the API server enabled and a PCB document open.
+    Actions: ``info`` (project/title/layers/counts), ``status`` (connection),
+    ``selection`` (current selection), ``items_at_point`` (tracks/vias/pads at
+    ``x_mm``/``y_mm``), ``nets`` (optional ``netclass_filter``) and
+    ``list_items`` (``kind``, optional ``net``/``layer``).
+    """
+    name = str(action or "").strip().lower()
+    if name == "info":
+        return ipc.board_info(timeout_seconds)
+    if name == "status":
+        return ipc.get_status(timeout_seconds)
+    if name == "selection":
+        return ipc.get_selection(timeout_seconds)
+    if name == "items_at_point":
+        return ipc.items_at_point(
+            x_mm, y_mm, tolerance_mm=tolerance_mm, timeout_seconds=timeout_seconds
+        )
+    if name == "nets":
+        return ipc.list_nets(timeout_seconds, netclass_filter=netclass_filter)
+    if name == "list_items":
+        return ipc.list_items(
+            kind, net=net, layer=layer, timeout_seconds=timeout_seconds
+        )
+    raise ValueError(
+        "unknown action: {} (use info, status, selection, items_at_point, "
+        "nets or list_items)".format(action)
     )
 
 

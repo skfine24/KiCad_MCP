@@ -390,6 +390,34 @@ def evaluate_candidate(
     return True, "ok", details
 
 
+def matches_requirements(
+    candidate: dict[str, Any],
+    requirements: dict[str, Any] | None,
+) -> bool:
+    """Return True when a candidate satisfies a parsed filter-requirements dict."""
+    req = requirements or {}
+    category = req.get("category")
+    text = candidate_text(candidate).lower()
+    kind = category if category in ("resistor", "capacitor", "inductor") else None
+    if category and not kind:
+        if str(category).lower() not in text:
+            return False
+    ok, _, _ = evaluate_candidate(
+        candidate,
+        kind=kind,
+        package=req.get("package"),
+        resistance=req.get("resistance"),
+        capacitance=req.get("capacitance"),
+        inductance=req.get("inductance"),
+        tolerance_pct=req.get("tolerance_pct"),
+        power_w=req.get("power_w"),
+        voltage_v=req.get("voltage_v"),
+        current_a=req.get("current_a"),
+        mpn=req.get("mpn"),
+    )
+    return ok
+
+
 def parse_filter_quantity(value: Any, kind: str | None = None) -> float | None:
     """Parse a numeric/parametric filter input (e.g. ``10m`` or ``10mOhm``)."""
     if value is None:

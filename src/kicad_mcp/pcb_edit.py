@@ -34,6 +34,66 @@ _SCRIPT_PREAMBLE = (
 )
 _CONNECTION_MODES = {"full", "thermal", "none", "tht_thermal", "inherited"}
 
+# Single source of truth for board_edit operation kinds. The MCP tool docstring
+# and system_capabilities are generated from this registry so new operations
+# cannot silently stay undocumented.
+PCB_EDIT_OPS: dict[str, str] = {
+    "add_tracks": "polyline points on one copper layer (width, net, optional create_net)",
+    "add_arc_track": "arc track with start_mm, mid_mm, end_mm, width, layer, net",
+    "add_via": "through/blind/buried/micro via with diameter, drill, layer pair, net, optional backdrill",
+    "delete_tracks": "delete tracks/vias by uuid list",
+    "trim_track": "move one track endpoint to to_mm (keep_mm fixes the other)",
+    "set_track": "set both endpoints of one track",
+    "set_track_width": "set width by uuids or net/layer filter",
+    "widen_net": "set width of a net's tracks (optional layer/min_width_mm)",
+    "clear_routing": "remove tracks and vias by net/layer filter",
+    "set_via_size": "resize vias by uuids or net (diameter/drill)",
+    "resize_via_uuid": "resize one via by uuid",
+    "set_pad_net": "assign a net to one footprint pad",
+    "set_pad_properties": "edit pad size/shape/drill/margins and post-machining",
+    "set_pads_zone_connection": "set zone connection mode for pads by net/refs",
+    "place_footprint": "load and place a library footprint with optional pad_nets",
+    "replace_footprint": "replace a footprint from a library, keeping position/nets",
+    "replace_footprints": "bulk replace footprints in one transaction",
+    "delete_footprint": "delete one footprint by reference",
+    "move_footprint": "move/rotate/flip one footprint",
+    "move_footprints": "bulk move/rotate/flip footprints",
+    "snap_footprints_to_grid": "snap footprint origins to a grid (refs/pattern)",
+    "set_footprint_value": "set footprint value text",
+    "set_footprint_fields": "set additional footprint fields (visible or hidden)",
+    "set_footprint_fields_style": "bulk reference/value field layer/visibility",
+    "move_footprint_silk": "move footprint silk graphics/text to fab and back",
+    "set_ref_visible": "show/hide reference field",
+    "set_footprint_attributes": "add/remove/set SMD, THT, DNP, BOM/POS flags",
+    "set_footprint_lib_id": "change footprint library id string",
+    "place_fiducial": "add a fiducial footprint",
+    "add_mounting_hole": "add an NPTH mounting hole footprint",
+    "set_board_outline": "create/replace Edge.Cuts rectangle, rounded rect or polygon",
+    "add_graphic": "add line/circle/rect/polygon on silk, fab, user or other layers",
+    "add_board_text": "add board text (alias: add_text)",
+    "update_text": "update text content/size/thickness/layer/position",
+    "move_board_text": "move/rotate one board text",
+    "delete_board_text": "delete text by uuid/text/near (alias: delete_text)",
+    "set_zone_connection": "zone or pad zone connection mode",
+    "add_zone": "add a copper zone with clearance, priority, island and fill options",
+    "set_zone_priority": "set zone priority",
+    "edit_zone_polygon": "replace a zone or rule-area outline by uuid",
+    "delete_zone": "delete zone by zone index",
+    "delete_zone_uuid": "delete zone or rule area by uuid",
+    "remove_islands": "set island removal mode/min area for a net's zones",
+    "add_keepout": "add a polygon rule area (keepout)",
+    "add_keepout_circle": "add a circular rule area",
+    "refill": "refill all copper zones",
+    "predict_width_impact": "estimate clearance violations for a net width change",
+    "replicate_channel": "copy a routed channel layout to target footprints via net map",
+}
+
+
+def board_edit_ops_text() -> str:
+    """Compact multi-line reference of supported operation kinds."""
+    return "\n".join(f"- {kind}: {desc}" for kind, desc in PCB_EDIT_OPS.items())
+
+
 _ADD_TRACKS_SCRIPT = r"""
 import json, math, sys
 import pcbnew
@@ -969,7 +1029,30 @@ def apply(op):
         via.SetPosition(pcbnew.VECTOR2I(mm(op["x"]), mm(op["y"])))
         via.SetWidth(mm(op.get("diameter", 0.6)))
         via.SetDrill(mm(op.get("drill", 0.3)))
-        via.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        via_type = str(op.get("via_type") or "through").strip().lower()
+        if via_type in ("microvia", "micro"):
+            via_type = "micro"
+        via_types = {
+            "through": getattr(pcbnew, "VIATYPE_THROUGH", None),
+            "blind": getattr(pcbnew, "VIATYPE_BLIND", None),
+            "buried": getattr(pcbnew, "VIATYPE_BURIED", None),
+            "micro": getattr(pcbnew, "VIATYPE_MICROVIA", None),
+        }
+        if via_type not in via_types:
+            raise ValueError("via_type must be through, blind, buried or micro")
+        top_name = op.get("top_layer") or op.get("top") or "F.Cu"
+        bottom_name = op.get("bottom_layer") or op.get("bottom") or "B.Cu"
+        top = layer_id(top_name)
+        bottom = layer_id(bottom_name)
+        if top is None or bottom is None or not str(top_name).endswith(".Cu") or not str(bottom_name).endswith(".Cu"):
+            raise ValueError("top_layer/bottom_layer must be copper layers")
+        if via_type == "through":
+            top, bottom = pcbnew.F_Cu, pcbnew.B_Cu
+        via.SetLayerPair(top, bottom)
+        if via_types[via_type] is not None:
+            via.SetViaType(via_types[via_type])
+        if op.get("remove_unconnected") is not None and hasattr(via, "SetRemoveUnconnected"):
+            via.SetRemoveUnconnected(bool(op.get("remove_unconnected")))
         via.SetNetCode(net.GetNetCode())
         board.Add(via)
         _KEEP_ALIVE.append(via)
@@ -978,7 +1061,35 @@ def apply(op):
             raise ValueError(
                 "net_mismatch: requested {} got {}".format(op["net"], via.GetNetname())
             )
-        return {"via_added": True, "uuid": via.m_Uuid.AsString(), "net": net.GetNetname()}
+        backdrill = op.get("backdrill")
+        if isinstance(backdrill, dict):
+            mode = str(backdrill.get("mode") or "").strip().lower()
+            modes = {
+                "top": getattr(pcbnew, "BACKDRILL_MODE_BACKDRILL_TOP", None),
+                "bottom": getattr(pcbnew, "BACKDRILL_MODE_BACKDRILL_BOTTOM", None),
+                "both": getattr(pcbnew, "BACKDRILL_MODE_BACKDRILL_BOTH", None),
+                "none": getattr(pcbnew, "BACKDRILL_MODE_NO_BACKDRILL", None),
+            }
+            if mode not in modes or modes[mode] is None:
+                raise ValueError("backdrill.mode must be top, bottom, both or none")
+            via.SetBackdrillMode(modes[mode])
+            for side in ("top", "bottom"):
+                layer_key = side + "_must_cut_layer"
+                size_key = side + "_size_mm"
+                if backdrill.get(layer_key):
+                    setter = via.SetTopBackdrillLayer if side == "top" else via.SetBottomBackdrillLayer
+                    setter(layer_id(str(backdrill[layer_key])))
+                if backdrill.get(size_key) is not None:
+                    setter = via.SetTopBackdrillSize if side == "top" else via.SetBottomBackdrillSize
+                    setter(mm(float(backdrill[size_key])))
+        return {
+            "via_added": True,
+            "uuid": via.m_Uuid.AsString(),
+            "net": net.GetNetname(),
+            "via_type": via_type,
+            "top_layer": layer_name(top),
+            "bottom_layer": layer_name(bottom),
+        }
     if kind == "delete_tracks":
         targets = {t.m_Uuid.AsString(): t for t in board.GetTracks()}
         removed, missing = [], []
@@ -1338,6 +1449,304 @@ def apply(op):
             "side": side,
             "position_mm": [float(op["x"]), float(op["y"])],
             "diameter_mm": diameter,
+        }
+    if kind == "add_arc_track":
+        net = find_net(op["net"]) if op.get("create_net") else find_net_strict(op["net"])
+        lid = layer_id(op["layer"])
+        if lid is None:
+            raise ValueError("unknown layer: {}".format(op.get("layer")))
+        arc = pcbnew.PCB_ARC(board)
+        start = op["start_mm"]
+        mid = op["mid_mm"]
+        end = op["end_mm"]
+        arc.SetStart(pcbnew.VECTOR2I(mm(start[0]), mm(start[1])))
+        arc.SetMid(pcbnew.VECTOR2I(mm(mid[0]), mm(mid[1])))
+        arc.SetEnd(pcbnew.VECTOR2I(mm(end[0]), mm(end[1])))
+        arc.SetWidth(mm(op["width"]))
+        arc.SetLayer(lid)
+        arc.SetNetCode(net.GetNetCode())
+        board.Add(arc)
+        _KEEP_ALIVE.append(arc)
+        if not net_matches(arc.GetNetname(), op["net"]):
+            board.Remove(arc)
+            raise ValueError(
+                "net_mismatch: requested {} got {}".format(op["net"], arc.GetNetname())
+            )
+        return {
+            "arc_added": True,
+            "uuid": arc.m_Uuid.AsString(),
+            "net": net.GetNetname(),
+            "layer": layer_name(lid),
+            "start_mm": start,
+            "mid_mm": mid,
+            "end_mm": end,
+        }
+    if kind == "set_board_outline":
+        mode = str(op.get("mode") or "replace").strip().lower()
+        if mode not in ("replace", "append"):
+            raise ValueError("outline mode must be replace or append")
+        shape = str(op.get("shape") or ("polygon" if op.get("points") else "rect")).strip().lower()
+        removed = 0
+        if mode == "replace":
+            for item in list(board.GetDrawings()):
+                if item.GetLayer() == pcbnew.Edge_Cuts and isinstance(item, pcbnew.PCB_SHAPE):
+                    board.Remove(item)
+                    _KEEP_ALIVE.append(item)
+                    removed += 1
+        width = mm(float(op.get("width_mm", 0.15)))
+
+        def add_edge(shape_obj):
+            shape_obj.SetLayer(pcbnew.Edge_Cuts)
+            shape_obj.SetWidth(width)
+            board.Add(shape_obj)
+            _KEEP_ALIVE.append(shape_obj)
+            return shape_obj
+
+        if shape in ("rect", "rectangle", "rounded_rect", "roundrect"):
+            x = float(op["x"])
+            y = float(op["y"])
+            w = float(op["width"])
+            h = float(op["height"])
+            s = pcbnew.PCB_SHAPE(board)
+            s.SetShape(pcbnew.SHAPE_T_RECT)
+            s.SetStart(pcbnew.VECTOR2I(mm(x), mm(y)))
+            s.SetEnd(pcbnew.VECTOR2I(mm(x + w), mm(y + h)))
+            radius = op.get("radius_mm")
+            if radius is None and shape in ("rounded_rect", "roundrect"):
+                radius = op.get("radius", 1.0)
+            if radius:
+                s.SetCornerRadius(mm(float(radius)))
+            add_edge(s)
+            uuid_value = s.m_Uuid.AsString()
+        elif shape in ("polygon", "poly"):
+            points = op.get("points") or []
+            if len(points) < 3:
+                raise ValueError("polygon outline needs at least 3 points")
+            s = pcbnew.PCB_SHAPE(board)
+            s.SetShape(pcbnew.SHAPE_T_POLY)
+            pts = pcbnew.VECTOR_VECTOR2I()
+            for point in points:
+                pts.append(pcbnew.VECTOR2I(mm(point[0]), mm(point[1])))
+            s.SetPolyPoints(pts)
+            add_edge(s)
+            uuid_value = s.m_Uuid.AsString()
+        else:
+            raise ValueError("outline shape must be rect, rounded_rect or polygon")
+        return {
+            "outline_added": True,
+            "shape": shape,
+            "mode": mode,
+            "removed_existing": removed,
+            "width_mm": float(op.get("width_mm", 0.15)),
+            "uuid": uuid_value,
+        }
+    if kind == "add_mounting_hole":
+        x = float(op["x"])
+        y = float(op["y"])
+        drill = float(op.get("drill_mm", op.get("diameter_mm", 3.2)))
+        pad_diameter = float(op.get("pad_mm", drill))
+        fp = pcbnew.FOOTPRINT(board)
+        fp.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+        fp.SetLayer(pcbnew.F_Cu)
+        ref = str(op.get("reference") or "H?")
+        fp.SetReference(ref)
+        fp.SetValue(str(op.get("value") or "MountingHole"))
+        fp.SetAttributes(
+            fp.GetAttributes()
+            | getattr(pcbnew, "FP_BOARD_ONLY", 0)
+            | getattr(pcbnew, "FP_EXCLUDE_FROM_BOM", 0)
+            | getattr(pcbnew, "FP_EXCLUDE_FROM_POS_FILES", 0)
+        )
+        pad = pcbnew.PAD(fp)
+        pad.SetNumber("1")
+        pad.SetAttribute(pcbnew.PAD_ATTRIB_NPTH)
+        pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
+        pad.SetSize(pcbnew.VECTOR2I(mm(pad_diameter), mm(pad_diameter)))
+        pad.SetDrillSize(pcbnew.VECTOR2I(mm(drill), mm(drill)))
+        lset = pcbnew.LSET()
+        for lid in board.GetEnabledLayers().Seq():
+            if pcbnew.IsCopperLayer(lid) or lid in (pcbnew.F_Mask, pcbnew.B_Mask):
+                lset.AddLayer(lid)
+        pad.SetLayerSet(lset)
+        pad.SetPosition(pcbnew.VECTOR2I(mm(x), mm(y)))
+        fp.Add(pad)
+        fp.Reference().SetVisible(bool(op.get("show_reference", False)))
+        fp.Value().SetVisible(False)
+        board.Add(fp)
+        _KEEP_ALIVE.append(fp)
+        return {
+            "reference": ref,
+            "uuid": fp.m_Uuid.AsString(),
+            "position_mm": [x, y],
+            "drill_mm": drill,
+            "pad_mm": pad_diameter,
+            "type": "npth",
+        }
+    if kind == "set_pad_properties":
+        fp = find_fp(op["ref"])
+        pad = find_pad(fp, op["pad"])
+        changed = {}
+        shapes = {
+            "circle": getattr(pcbnew, "PAD_SHAPE_CIRCLE", None),
+            "rect": getattr(pcbnew, "PAD_SHAPE_RECT", None),
+            "rectangle": getattr(pcbnew, "PAD_SHAPE_RECT", None),
+            "oval": getattr(pcbnew, "PAD_SHAPE_OVAL", None),
+            "roundrect": getattr(pcbnew, "PAD_SHAPE_ROUNDRECT", None),
+            "trapezoid": getattr(pcbnew, "PAD_SHAPE_TRAPEZOID", None),
+            "chamfered_rect": getattr(pcbnew, "PAD_SHAPE_CHAMFERED_RECT", None),
+        }
+        if op.get("shape") is not None:
+            key = str(op["shape"]).strip().lower()
+            if key not in shapes or shapes[key] is None:
+                raise ValueError("unknown pad shape: {}".format(op["shape"]))
+            pad.SetShape(shapes[key])
+            changed["shape"] = key
+        if op.get("diameter_mm") is not None:
+            d = float(op["diameter_mm"])
+            pad.SetSize(pcbnew.VECTOR2I(mm(d), mm(d)))
+            changed["size_mm"] = [d, d]
+        elif op.get("size_mm") is not None:
+            raw = op["size_mm"]
+            if isinstance(raw, (list, tuple)):
+                if len(raw) == 1:
+                    w = h = float(raw[0])
+                else:
+                    w, h = float(raw[0]), float(raw[1])
+            else:
+                w = h = float(raw)
+            pad.SetSize(pcbnew.VECTOR2I(mm(w), mm(h)))
+            changed["size_mm"] = [w, h]
+        drill = op.get("drill_mm")
+        if drill is not None:
+            if isinstance(drill, (list, tuple)):
+                dw = float(drill[0])
+                dh = float(drill[1]) if len(drill) > 1 else dw
+            else:
+                dw = dh = float(drill)
+            pad.SetDrillSize(pcbnew.VECTOR2I(mm(dw), mm(dh)))
+            changed["drill_mm"] = [dw, dh]
+        if op.get("drill_shape") is not None:
+            drill_shapes = {
+                "circle": getattr(pcbnew, "PAD_DRILL_SHAPE_CIRCLE", None),
+                "oval": getattr(pcbnew, "PAD_DRILL_SHAPE_OBLONG", None),
+                "oblong": getattr(pcbnew, "PAD_DRILL_SHAPE_OBLONG", None),
+            }
+            key = str(op["drill_shape"]).strip().lower()
+            if key not in drill_shapes or drill_shapes[key] is None:
+                raise ValueError("unknown drill_shape: {}".format(op["drill_shape"]))
+            pad.SetDrillShape(drill_shapes[key])
+            changed["drill_shape"] = key
+        for key, setter in (
+            ("mask_margin_mm", pad.SetLocalSolderMaskMargin),
+            ("paste_margin_mm", pad.SetLocalSolderPasteMargin),
+        ):
+            if op.get(key) is not None:
+                setter(mm(float(op[key])))
+                changed[key] = float(op[key])
+        if op.get("paste_margin_ratio") is not None:
+            pad.SetLocalSolderPasteMarginRatio(float(op["paste_margin_ratio"]))
+            changed["paste_margin_ratio"] = float(op["paste_margin_ratio"])
+        if op.get("roundrect_radius_ratio") is not None:
+            pad.SetRoundRectRadiusRatio(float(op["roundrect_radius_ratio"]))
+            changed["roundrect_radius_ratio"] = float(op["roundrect_radius_ratio"])
+        elif op.get("roundrect_radius_mm") is not None:
+            pad.SetRoundRectCornerRadius(mm(float(op["roundrect_radius_mm"])))
+            changed["roundrect_radius_mm"] = float(op["roundrect_radius_mm"])
+        if op.get("rotation_deg") is not None:
+            pad.SetOrientationDegrees(float(op["rotation_deg"]))
+            changed["rotation_deg"] = float(op["rotation_deg"])
+        post_machining = op.get("post_machining")
+        if isinstance(post_machining, dict):
+            modes = {
+                "none": getattr(pcbnew, "PAD_DRILL_POST_MACHINING_MODE_NOT_POST_MACHINED", None),
+                "counterbore": getattr(pcbnew, "PAD_DRILL_POST_MACHINING_MODE_COUNTERBORE", None),
+                "countersink": getattr(pcbnew, "PAD_DRILL_POST_MACHINING_MODE_COUNTERSINK", None),
+            }
+            for side in ("front", "back"):
+                spec = post_machining.get(side)
+                if not isinstance(spec, dict):
+                    continue
+                prefix = "Front" if side == "front" else "Back"
+                if spec.get("mode") is not None:
+                    key = str(spec["mode"]).strip().lower()
+                    if key not in modes or modes[key] is None:
+                        raise ValueError("post_machining mode must be counterbore, countersink or none")
+                    getattr(pad, "Set" + prefix + "PostMachiningMode")(modes[key])
+                    changed[side + "_post_machining_mode"] = key
+                if spec.get("size_mm") is not None:
+                    getattr(pad, "Set" + prefix + "PostMachiningSize")(mm(float(spec["size_mm"])))
+                    changed[side + "_post_machining_size_mm"] = float(spec["size_mm"])
+                if spec.get("depth_mm") is not None:
+                    getattr(pad, "Set" + prefix + "PostMachiningDepth")(mm(float(spec["depth_mm"])))
+                    changed[side + "_post_machining_depth_mm"] = float(spec["depth_mm"])
+                if spec.get("angle_deg") is not None:
+                    getattr(pad, "Set" + prefix + "PostMachiningAngle")(int(round(float(spec["angle_deg"]) * 10)))
+                    changed[side + "_post_machining_angle_deg"] = float(spec["angle_deg"])
+        return {
+            "ref": fp.GetReference(),
+            "changed": changed,
+            "pad": pad_dict(pad),
+        }
+    if kind == "add_graphic":
+        layer = layer_id(str(op.get("layer") or "F.SilkS"))
+        if layer is None:
+            raise ValueError("unknown layer: {}".format(op.get("layer")))
+        shape = str(op.get("shape") or "line").strip().lower()
+        width = mm(float(op.get("width_mm", 0.12)))
+        filled = bool(op.get("filled", False))
+        s = pcbnew.PCB_SHAPE(board)
+        if shape in ("line", "segment"):
+            raw = op.get("points") or []
+            if raw:
+                start, end = raw[0], raw[1]
+            else:
+                start, end = op["start_mm"], op["end_mm"]
+            s.SetShape(pcbnew.SHAPE_T_SEGMENT)
+            s.SetStart(pcbnew.VECTOR2I(mm(start[0]), mm(start[1])))
+            s.SetEnd(pcbnew.VECTOR2I(mm(end[0]), mm(end[1])))
+        elif shape in ("rect", "rectangle"):
+            s.SetShape(pcbnew.SHAPE_T_RECT)
+            if op.get("start_mm") is not None and op.get("end_mm") is not None:
+                start, end = op["start_mm"], op["end_mm"]
+            else:
+                x = float(op["x"])
+                y = float(op["y"])
+                start = [x, y]
+                end = [x + float(op["width"]), y + float(op["height"])]
+            s.SetStart(pcbnew.VECTOR2I(mm(start[0]), mm(start[1])))
+            s.SetEnd(pcbnew.VECTOR2I(mm(end[0]), mm(end[1])))
+        elif shape == "circle":
+            s.SetShape(pcbnew.SHAPE_T_CIRCLE)
+            center = op.get("center_mm") or [op["x"], op["y"]]
+            if op.get("radius_mm") is not None:
+                radius = float(op["radius_mm"])
+                end = [float(center[0]) + radius, float(center[1])]
+            else:
+                end = op["end_mm"]
+            s.SetCenter(pcbnew.VECTOR2I(mm(center[0]), mm(center[1])))
+            s.SetEnd(pcbnew.VECTOR2I(mm(end[0]), mm(end[1])))
+        elif shape in ("polygon", "poly"):
+            points = op.get("points") or []
+            if len(points) < 3:
+                raise ValueError("polygon graphic needs at least 3 points")
+            s.SetShape(pcbnew.SHAPE_T_POLY)
+            pts = pcbnew.VECTOR_VECTOR2I()
+            for point in points:
+                pts.append(pcbnew.VECTOR2I(mm(point[0]), mm(point[1])))
+            s.SetPolyPoints(pts)
+        else:
+            raise ValueError("graphic shape must be line, rect, circle or polygon")
+        s.SetLayer(layer)
+        s.SetWidth(width)
+        if filled:
+            s.SetFilled(True)
+        board.Add(s)
+        _KEEP_ALIVE.append(s)
+        return {
+            "uuid": s.m_Uuid.AsString(),
+            "shape": shape,
+            "layer": layer_name(layer),
+            "width_mm": float(op.get("width_mm", 0.12)),
         }
     if kind == "set_track_width":
         uuids = set(op.get("uuids") or [])
@@ -1836,6 +2245,158 @@ def apply(op):
                 if violations == 0 else
                 "minor rerouting needed"
             ),
+        }
+    if kind == "replicate_channel":
+        mappings = op.get("mappings") or {}
+        if not isinstance(mappings, dict) or not mappings:
+            raise ValueError("replicate_channel requires mappings {source_ref: target_ref}")
+        if len(set(mappings.values())) != len(mappings):
+            raise ValueError("mapping target references must be unique")
+        if set(mappings.keys()) & set(mappings.values()):
+            raise ValueError("source and target references must not overlap")
+        src_fps = {ref: find_fp(ref) for ref in mappings}
+        tgt_fps = {ref: find_fp(ref) for ref in mappings.values()}
+        offsets = []
+        for sref, tref in mappings.items():
+            sp = src_fps[sref].GetPosition()
+            tp = tgt_fps[tref].GetPosition()
+            offsets.append((pcbnew.ToMM(tp.x - sp.x), pcbnew.ToMM(tp.y - sp.y)))
+        dx, dy = offsets[0]
+        if any(abs(ox - dx) > 0.01 or abs(oy - dy) > 0.01 for ox, oy in offsets):
+            raise ValueError(
+                "inconsistent_offsets: all target footprints must be the same "
+                "translation from their source footprints"
+            )
+        net_map = {}
+        for sref, tref in mappings.items():
+            spads = {str(p.GetNumber()): p for p in src_fps[sref].Pads()}
+            tpads = {str(p.GetNumber()): p for p in tgt_fps[tref].Pads()}
+            for number, spad in spads.items():
+                snet = spad.GetNetname()
+                if not snet:
+                    continue
+                tpad = tpads.get(number)
+                tnet = tpad.GetNetname() if tpad is not None else ""
+                if not tnet:
+                    continue
+                if snet in net_map and net_map[snet] != tnet:
+                    raise ValueError(
+                        "inconsistent_net_map: {} maps to both {} and {}".format(
+                            snet, net_map[snet], tnet
+                        )
+                    )
+                net_map[snet] = tnet
+        for src_net, tgt_net in (op.get("net_map") or {}).items():
+            net_map[str(src_net)] = str(tgt_net)
+        for snet, tnet in net_map.items():
+            if board.FindNet(tnet) is None:
+                raise ValueError("target_net_not_found: {} -> {}".format(snet, tnet))
+        margin = float(op.get("margin_mm", 2.0))
+        bbox = op.get("source_bbox")
+        if bbox:
+            x0, y0, x1, y1 = [float(v) for v in bbox]
+        else:
+            xs = []
+            ys = []
+            for fp in src_fps.values():
+                try:
+                    bb = fp.GetBoundingBox()
+                    xs.extend([pcbnew.ToMM(bb.GetLeft()), pcbnew.ToMM(bb.GetRight())])
+                    ys.extend([pcbnew.ToMM(bb.GetTop()), pcbnew.ToMM(bb.GetBottom())])
+                except Exception:
+                    pos = fp.GetPosition()
+                    px, py = pcbnew.ToMM(pos.x), pcbnew.ToMM(pos.y)
+                    xs.extend([px - 2.0, px + 2.0])
+                    ys.extend([py - 2.0, py + 2.0])
+            x0 = min(xs) - margin
+            y0 = min(ys) - margin
+            x1 = max(xs) + margin
+            y1 = max(ys) + margin
+
+        def in_box(px, py):
+            return x0 <= px <= x1 and y0 <= py <= y1
+
+        moved = []
+        if op.get("move_footprints", True):
+            for sref, tref in sorted(mappings.items()):
+                sfp = src_fps[sref]
+                tfp = tgt_fps[tref]
+                spos = sfp.GetPosition()
+                new_pos = pcbnew.VECTOR2I(int(spos.x + mm(dx)), int(spos.y + mm(dy)))
+                tfp.SetPosition(new_pos)
+                tfp.SetOrientation(sfp.GetOrientation())
+                moved.append({
+                    "source": sref,
+                    "target": tref,
+                    "position_mm": [round(pcbnew.ToMM(new_pos.x), 4),
+                                    round(pcbnew.ToMM(new_pos.y), 4)],
+                    "orientation_deg": round(sfp.GetOrientationDegrees(), 3),
+                })
+        copy_tracks = bool(op.get("copy_tracks", True))
+        copy_vias = bool(op.get("copy_vias", True))
+        offset_x = mm(dx)
+        offset_y = mm(dy)
+        copied_tracks = []
+        copied_vias = []
+        skipped = []
+        for item in list(board.GetTracks()):
+            net_name = item.GetNetname()
+            mapped = net_map.get(net_name)
+            if mapped is None:
+                if board.FindNet(net_name) is None:
+                    continue
+                mapped = net_name
+            remapped_net = net_name in net_map and net_map[net_name] != net_name
+            if isinstance(item, pcbnew.PCB_VIA):
+                if not copy_vias:
+                    continue
+                pos = item.GetPosition()
+                px, py = pcbnew.ToMM(pos.x), pcbnew.ToMM(pos.y)
+                if not remapped_net and not in_box(px, py):
+                    continue
+                new_via = pcbnew.PCB_VIA(board)
+                new_via.SetPosition(pcbnew.VECTOR2I(pos.x + offset_x, pos.y + offset_y))
+                new_via.SetWidth(item.GetWidth(pcbnew.F_Cu))
+                new_via.SetDrill(item.GetDrillValue())
+                new_via.SetLayerPair(item.TopLayer(), item.BottomLayer())
+                if hasattr(new_via, "SetViaType"):
+                    new_via.SetViaType(item.GetViaType())
+                new_via.SetNetCode(board.FindNet(mapped).GetNetCode())
+                board.Add(new_via)
+                _KEEP_ALIVE.append(new_via)
+                copied_vias.append(new_via.m_Uuid.AsString())
+            else:
+                if not copy_tracks:
+                    continue
+                if type(item).__name__ == "PCB_ARC":
+                    skipped.append({"type": "arc_not_copied", "net": net_name})
+                    continue
+                start = item.GetStart()
+                end = item.GetEnd()
+                sx, sy = pcbnew.ToMM(start.x), pcbnew.ToMM(start.y)
+                ex, ey = pcbnew.ToMM(end.x), pcbnew.ToMM(end.y)
+                if not remapped_net and not (in_box(sx, sy) and in_box(ex, ey)):
+                    continue
+                track = pcbnew.PCB_TRACK(board)
+                track.SetStart(pcbnew.VECTOR2I(start.x + offset_x, start.y + offset_y))
+                track.SetEnd(pcbnew.VECTOR2I(end.x + offset_x, end.y + offset_y))
+                track.SetWidth(item.GetWidth())
+                track.SetLayer(item.GetLayer())
+                track.SetNetCode(board.FindNet(mapped).GetNetCode())
+                board.Add(track)
+                _KEEP_ALIVE.append(track)
+                copied_tracks.append(track.m_Uuid.AsString())
+        return {
+            "mappings": mappings,
+            "offset_mm": [round(dx, 4), round(dy, 4)],
+            "net_map": net_map,
+            "source_bbox_mm": [round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)],
+            "moved_footprints": moved,
+            "copied_tracks": len(copied_tracks),
+            "copied_vias": len(copied_vias),
+            "copied_track_uuids": copied_tracks,
+            "copied_via_uuids": copied_vias,
+            "skipped": skipped,
         }
     raise ValueError("unknown_operation: {}".format(kind))
 
@@ -2494,21 +3055,35 @@ def _resolve_footprint_op(op: dict, pcb: Path) -> dict:
             "place_footprint needs lib_id 'Library:Footprint' or lib_path+name"
         )
     nickname, name = lib_id.split(":", 1)
+    from . import library
+
     for parent in [pcb.parent, *pcb.parent.parents]:
         table = parent / "fp-lib-table"
         if not table.is_file():
             continue
         uri = _lookup_fp_lib(table, nickname)
-        if uri:
-            expanded = os.path.expandvars(
-                uri.replace("${KIPRJMOD}", str(parent)).replace("$(KIPRJMOD)", str(parent))
-            )
+        if not uri:
+            continue
+        expanded = os.path.expandvars(
+            uri.replace("${KIPRJMOD}", str(parent)).replace("$(KIPRJMOD)", str(parent))
+        )
+        if "${" in expanded or "$(" in expanded:
+            # Unresolved environment variable (for example KICAD10_FOOTPRINT_DIR
+            # is not exported in the MCP process): resolve the library folder
+            # name against the known global footprint roots.
+            folder = re.split(r"[\\/]", uri)[-1]
+            for root in library.footprint_dirs():
+                candidate = root / folder
+                if (candidate / f"{name}.kicad_mod").is_file():
+                    expanded = str(candidate)
+                    break
+        candidate_path = Path(expanded)
+        if candidate_path.is_dir() and (candidate_path / f"{name}.kicad_mod").is_file():
             resolved = dict(op)
-            resolved["lib_path"] = expanded
+            resolved["lib_path"] = str(candidate_path)
             resolved["name"] = name
             return resolved
-    from . import library
-
+        break
     try:
         found = library.resolve_footprint(lib_id)
     except FileNotFoundError as exc:

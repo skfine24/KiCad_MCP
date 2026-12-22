@@ -10,11 +10,95 @@ IC Mart, LCSC)**.
 
 Repository: https://github.com/skfine24/KiCad_MCP
 
-Current release: **v0.11.3** adds LCSC/EasyEDA footprint orientation
-cross-checking to CPL verification, auto-loads project rotation overrides, and
-adds JLCPCB via DFM checks to manufacturing review.
-Core: 38 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
+Current release: **v0.13.0** adds design-rule editing (netclasses, board
+constraints, severities, custom `.kicad_dru` rules), routed-length/diff-pair
+audit, blind/buried/micro vias and backdrills, board outline/mounting-hole/
+pad/graphic edit operations, IPC-2581/ODB++/IPC-D-356/SVG/DXF outputs and
+design-variant export, forward annotation from schematic, channel replication,
+footprint library sync, and a read-only live IPC bridge in the core profile.
+Core: 51 tools, 8 resource templates, 4 prompts; full 139-tool legacy profile
 remains available.
+
+## What's new in v0.13.0
+
+- **Design rules (`design_rules`, core)**: describe/update `.kicad_pro`
+  constraints (`board.design_settings.rules`), netclasses, netclass patterns
+  and explicit assignments, DRC severities, and `.kicad_dru` custom-rule text
+  with parenthesis validation, `dry_run`, `backup`, lock and
+  `expected_revision` (project revision).
+- **Length and differential-pair audit (`length_audit`, core, read-only)**:
+  per-net routed length from segments, arcs and stackup-based via barrel length;
+  `+`/`-` and `P`/`N` differential pairs with skew; explicit targets and simple
+  `length` constraints in `.kicad_dru` (net or single netclass conditions).
+- **Manufacturing outputs and variants**: `manufacturing_build` /
+  `manufacturing_release` accept `variant` and optional `include_ipc2581`,
+  `include_odb`, `include_ipcd356`, `include_svg`, `include_dxf`; new outputs
+  are covered by the manifest and verification zip. kicad-cli `--variant` is
+  passed through for Gerber, POS, STEP, PDF, IPC-2581, ODB++, SVG and DXF.
+- **PCB editing (`board_edit`)**: `add_via` supports `via_type`
+  (`through`/`blind`/`buried`/`micro`), `top_layer`/`bottom_layer`,
+  `remove_unconnected` and `backdrill`; new operations `add_arc_track`,
+  `set_board_outline` (rect/rounded rect/polygon on Edge.Cuts),
+  `add_mounting_hole` (NPTH), `set_pad_properties` (size/shape/drill/margins/
+  post-machining) and `add_graphic` (line/rect/circle/polygon). The operation
+  catalogue is exposed in `system_capabilities()["board_edit_ops"]`.
+- **Schematic-to-board and library workflow**: `sync_from_schematic` plans and
+  applies missing footprints (temporary placement grid), pad-net changes and
+  optional value updates with dry-run and revision guard; `footprint_sync`
+  compares or replaces out-of-sync footprints from the library while keeping
+  position, orientation, layer, value and nets; `replicate_layout` copies a
+  routed channel's placement, tracks and vias to matching target references
+  using a pad-derived net map.
+- **Core diagnostics and live IPC**: `routing_diagnose` exposes
+  `explain_unconnected`, `find_near_miss` and `suggest_stitching_vias`;
+  `backup_manage` lists and safely restores backups; read-only `board_live`
+  exposes live board info, selection, items-at-point and net/item lists from
+  the open KiCad editor. `explain_unconnected` pad lookup was fixed (loop
+  variable shadowing and KiCad 10 net-name parsing).
+- **Footprint placement fix**: project `fp-lib-table` entries that reference
+  an unset environment variable such as `KICAD10_FOOTPRINT_DIR` now resolve
+  through the known global footprint roots instead of failing to load.
+- **CLI documentation parity**: `render_pcb` now passes pan/rotate/perspective/
+  floor/stackup-colour/light options and `variant`; `render_schematic` exports
+  schematic SVG/PDF/DXF/PS (variant and page selection); `import_board` imports
+  Altium/Eagle/PADS/CADSTAR/FabMaster/PCAD/SolidWorks boards; `upgrade_kicad_file`
+  upgrades/converts pcb/sch/fp/sym files (non-KiCad libraries to KiCad, with
+  explicit output paths); `run_jobset` runs `.kicad_jobset` files. Gerber export
+  accepts DNP mode, precision, DNP/soldermask/origin/X2 flags and variables;
+  drill export accepts format/origin/Excellon options/tenting/precision; BOM
+  export accepts variant/preset/sort/filter/delimiters; netlist export accepts
+  format and variant; manufacturing BOM is variant-aware. `gerber convert/diff/
+  info` and `api-server` are documented for KiCad 10.99 nightly and are not
+  available in installed kicad-cli 10.0.9, so they are not wrapped yet.
+- **Tests**: added `tests/test_design_rules_length.py`,
+  `tests/test_new_features.py` and `tests/test_cli_docs_parity.py`; suite
+  passes **216 passed, 2 skipped**.
+
+## What's new in v0.12.0
+
+- **SQLite parts library (`parts_db`, core profile)**: new persistent database
+  stores the JLCPCB Basic catalog, used LCSC/JLCPCB parts and per-project BOM
+  usage. Actions: `status`, `sync_basic` (fetches all active JLCPCB Basic
+  parts), `import_bom` (records BOM usage and optional metadata refresh),
+  `record`, `refresh`, `search` and `get`. Search is ranked Basic first, then
+  in-stock/usage, and supports the same parametric filters as `parts_search`
+  plus `basic_only`, `in_stock`, `min_stock`, `used_only` and `project`.
+  Default database: `data/parts.sqlite3` in a source checkout (gitignored);
+  override with `KICAD_MCP_PARTS_DB` or the `db_path` argument.
+- **Basic-aware online search**: `parts_search` accepts `basic_only` and
+  `prefer_basic` (`prefer_basic=True` by default), using the SQLite Basic
+  catalog to filter or sort LCSC results. Legacy `search_lcsc(basic_only=True)`
+  now falls back to the DB Basic list when `basic_parts` is omitted; an empty
+  DB returns an explicit `basic_filter_unavailable` warning rather than
+  pretending the filter ran.
+- **JLCPCB parts adapter**: `parts.sites.jlcpcb` uses the JLCPCB assembly
+  parts endpoint (`selectSmtComponentList`) for Basic/Extended class, live
+  stock, USD price tiers, attributes and per-code lookup. One page of up to
+  500 items fetches the current 351-part Basic catalog, with retry on
+  transient 403/429 responses.
+- **Tests**: added `tests/test_jlcpcb.py` and `tests/test_parts_db.py`
+  (SQLite schema/upsert, BOM import/idempotency, usage, Basic ranking/filters,
+  online DB integration, missing LCSC listing handling, mocked API paging).
 
 ## What's new in v0.11.3
 
@@ -328,9 +412,10 @@ Add this to `~/.config/opencode/opencode.jsonc`:
         "command": [
           "uvx",
           "--from",
-          "git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3",
+          "git+https://github.com/skfine24/KiCad_MCP.git@v0.13.0",
           "kicad-mcp"
-        ]
+        ],
+        "environment": { "KICAD_MCP_PROFILE": "core" }
       }
     }
   }
@@ -339,7 +424,7 @@ Add this to `~/.config/opencode/opencode.jsonc`:
 
 Restart opencode. `uvx` builds the package from the tagged GitHub source and
 caches the environment; no local clone or virtualenv is required. Use `@main`
-instead of `@v0.11.3` to track the latest commits.
+instead of `@v0.13.0` to track the latest commits.
 
 After upgrading or adding tools, restart the MCP client (or reconnect the
 server). A running client keeps the previous process, so newly added tools such
@@ -353,14 +438,14 @@ it.
 ### Install as a tool
 
 ```powershell
-uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3
+uv tool install git+https://github.com/skfine24/KiCad_MCP.git@v0.13.0
 kicad-mcp
 ```
 
 ### pip
 
 ```powershell
-pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.11.3"
+pip install "kicad-mcp @ git+https://github.com/skfine24/KiCad_MCP.git@v0.13.0"
 ```
 
 ### Local development
@@ -581,22 +666,41 @@ DigiKey credentials are read from
 Override the path with `PARTS_MCP_DIGIKEY_CREDENTIALS`. The file must not be
 committed.
 
+### Parts database (SQLite)
+
+The core profile includes `parts_db`, a persistent SQLite library of JLCPCB
+Basic parts and used JLCPCB/LCSC parts. In a source checkout the database is
+`data/parts.sqlite3` (gitignored); installed package builds use the platform
+user data directory. Override it with `KICAD_MCP_PARTS_DB` or the `db_path`
+argument. Recommended flow:
+
+1. `parts_db(action="sync_basic")` — load the JLCPCB Basic catalog.
+2. `parts_db(action="import_bom", path=".../bom.csv", project="P3")` — record
+   project usage (`refresh=True` also fetches current JLCPCB/LCSC metadata).
+3. `parts_db(action="search", query="10 ohm", package="0402", resistance="10")`
+   — offline Basic-first search, or pass `basic_only=True`.
+4. `parts_search(..., site="lcsc", basic_only=True)` — online LCSC search
+   filtered by the DB Basic catalog.
+
 ## Core profile (recommended for agents)
 
 Set `KICAD_MCP_PROFILE=core` to expose a compact, capability-oriented surface
-(38 tools) instead of the full 139-tool legacy profile. The full profile remains
-available for compatibility.
+(51 tools) instead of the full 139-tool legacy profile. The full profile is
+selected when `KICAD_MCP_PROFILE` is unset (backwards-compatible default), so
+set the variable in the MCP client configuration as in the example below.
 
 | Area | Tools |
 |---|---|
 | System | `system_info`, `system_capabilities` |
-| Project | `project_describe`, `project_diff` |
-| Board | `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `board_edit`, `board_validate`, `find_free_area`, `find_via`, `find_route`, `render_pcb` |
-| Schematic | `sch_describe`, `sch_component`, `sch_edit`, `sch_validate` |
+| Project | `project_describe`, `project_diff`, `design_rules` |
+| Board | `board_describe`, `board_footprint`, `board_net`, `board_tracks`, `board_edit`, `board_validate`, `find_free_area`, `find_via`, `find_route`, `render_pcb`, `routing_diagnose`, `backup_manage`, `replicate_layout` |
+| Schematic / sync | `sch_describe`, `sch_component`, `sch_edit`, `sch_validate`, `sync_from_schematic`, `render_schematic` |
 | Manufacturing | `manufacturing_build`, `manufacturing_verify`, `manufacturing_repack`, `manufacturing_release` |
-| Autoroute | `autoroute_plan`, `autoroute_run`, `autoroute_compare` |
-| Analysis | `power_analyze`, `stackup_analyze`, `thermal_via_analyze`, `library_sync` |
-| Parts | `parts_search`, `parts_bom` |
+| Autoroute | `autoroute_plan`, `autoroute_run`, `autoroute_compare`, `autoroute_export_dsn`, `autoroute_import_ses` |
+| Analysis | `power_analyze`, `stackup_analyze`, `thermal_via_analyze`, `length_audit`, `footprint_sync`, `library_sync`, `board_stats`, `net_width_audit`, `netlist_compare` |
+| Live IPC | `board_live` (read-only) |
+| CLI utilities | `import_board`, `upgrade_kicad_file`, `run_jobset` |
+| Parts | `parts_search`, `parts_bom`, `parts_db` |
 | Review | `review_run`, `drc_fix_plan` |
 
 Resources: `kicad://project/{path}`, `kicad://board/{path}`,
@@ -632,9 +736,9 @@ diameter; `review_run` adds a `dfm` condition while issues remain.
 
 ## Profile policy
 
-- **core** (`KICAD_MCP_PROFILE=core`, default): 33 capability tools, 8 resources,
+- **core** (`KICAD_MCP_PROFILE=core`): 51 capability tools, 8 resources,
   4 prompts. New work should use this surface.
-- **full** (`KICAD_MCP_PROFILE=full`, legacy): 139 tools retained for
+- **full** (`KICAD_MCP_PROFILE=full` or unset, legacy): 139 tools retained for
   compatibility. It receives no new tools; duplicate/legacy names remain until a
   major-version removal, and are documented as legacy.
 - Both profiles share the same service/adapters layer, cache and revision
@@ -642,8 +746,8 @@ diameter; `review_run` adds a `dfm` condition while issues remain.
 
 ## Tools (139)
 
-Legacy full profile (`KICAD_MCP_PROFILE=full`); the core profile above is the
-recommended default.
+Legacy full profile (`KICAD_MCP_PROFILE=full` or unset); the core profile above
+is recommended for agents and is enabled with `KICAD_MCP_PROFILE=core`.
 
 | Category | Tools |
 |---|---|
@@ -711,7 +815,7 @@ not launch a second editor; open the board manually in that case.
 ## Tests
 
 ```powershell
-uv run --with pytest pytest -q            # 123 unit tests (core profile + contracts + golden-board smoke + migration map + edit safety + vendor parsers + autoroute + CPL + skills + UTF-8 guard); set KICAD_GOLDEN_PCB to include the golden-board test
+uv run --with pytest pytest -q            # 216 passed, 2 skipped (core profile + contracts + golden-board smoke + migration map + edit safety + vendor parsers + autoroute + CPL + design rules/length audit + new features + CLI parity + skills + UTF-8 guard); set KICAD_GOLDEN_PCB to include the golden-board test
 python tests/integration_test.py          # 19 tool-level checks against a real KiCad demo project
 python tests/stdio_test.py                # MCP stdio handshake, tools/list (139), sample calls
 python scripts/ci_check.py                # CI subset: compile, release metadata, skills, encoding/metrics
@@ -761,8 +865,10 @@ requires the credential file above.
 - `get_board_info` parses `.kicad_pcb` directly (fast); for design-rule-precise
   data prefer `run_drc`.
 - Live IPC tools require the KiCad GUI, the API server, and an open PCB document.
-- IC Mart parses server-rendered HTML; LCSC uses its public JSON API. A site
-  redesign can break either. DigiKey uses a stable JSON API.
+- IC Mart parses server-rendered HTML; LCSC uses its public JSON API. The
+  JLCPCB parts endpoint (`selectSmtComponentList`) is undocumented and can
+  return transient 403/429 responses; `parts_db` keeps previously synced data
+  offline when a refresh fails. DigiKey uses a stable JSON API.
 - DigiKey API quotas apply; requests are rate-limited and tokens cached.
 - Module parts are excluded from purchase BOMs by default and are not orderable
   through these tools.

@@ -10,7 +10,7 @@ from . import backup, board_parser, bom, cpl, diagnostics, ipc, kicad_cli, legac
 from . import autoroute as freerouting
 from .adapters import metrics
 from .services import board as board_service
-from .parts import purchase
+from .parts import library_db, purchase
 from .parts.http import RateLimitedSession
 from .parts.sites import digikey, icmart, lcsc
 
@@ -2601,8 +2601,11 @@ def search_lcsc(
     if basic_only:
         known = {str(code).strip().upper() for code in (basic_parts or []) if str(code).strip()}
         if not known:
+            known = set(library_db.basic_codes())
+        if not known:
             warnings.append(
-                "basic_filter_unavailable: pass basic_parts=[...] with JLCPCB Basic LCSC codes"
+                "basic_filter_unavailable: pass basic_parts=[...] or populate the "
+                "local parts DB with core parts_db(action='sync_basic')"
             )
         else:
             items = [item for item in items if str(item.get("code") or "").upper() in known]

@@ -13,6 +13,7 @@ build/
 htmlcov/
 *.bak
 boards/
+data/
 .DS_Store
 Thumbs.db
 *.kicad_prl

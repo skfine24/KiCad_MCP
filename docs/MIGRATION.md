@@ -2,9 +2,9 @@
 
 The KiCad MCP server has two profiles:
 
-- **core** (`KICAD_MCP_PROFILE=core`, default): 26 capability tools, 8 resources,
+- **core** (`KICAD_MCP_PROFILE=core`): 51 capability tools, 8 resources,
   4 prompts. Use this for new work.
-- **full** (`KICAD_MCP_PROFILE=full`, legacy): 139 tools retained for
+- **full** (`KICAD_MCP_PROFILE=full` or unset, legacy): 139 tools retained for
   compatibility. It receives no new tools.
 
 The full profile exposes the same service/adapters layer and cache as the core
@@ -22,6 +22,9 @@ profile; legacy tool names are compatibility wrappers.
 | `list_nets`, `export_netlist` | `board_describe` / `kicad://netlist/{path}` |
 | `run_drc`, `mechanical_check`, `check_*`, `board_edge_clearance`, `find_duplicate_tracks`, `find_isolated_islands` | `board_validate` |
 | `run_erc`, `validate_routing` | `sch_validate` |
+| `explain_unconnected`, `find_near_miss`, `suggest_stitching_vias` | `routing_diagnose` |
+| `list_backups`, `restore_backup` | `backup_manage` |
+| `ipc_board_info`, `ipc_list_nets`, `ipc_list_items`, `ipc_get_selection`, `ipc_items_at_point` | `board_live` (read-only) |
 | `pcb_batch`, `add_tracks`, `add_via`, `set_track_width`, `widen_net`, `refill_zones`, `place_footprint`, `edit_begin`, `edit_commit` | `board_edit` |
 | `sch_batch`, `sch_add_*`, `sch_set_*`, `sch_delete_item` | `sch_edit` |
 | `export_gerbers`, `export_drill`, `export_bom`, `export_cpl`, `export_pos`, `export_step`, `export_pdf`, `manufacturing_profile` | `manufacturing_build` |
@@ -31,14 +34,16 @@ profile; legacy tool names are compatibility wrappers.
 | `export_dsn` | `autoroute_plan` |
 | `search_parts`, `search_digikey`, `search_icmart`, `search_lcsc` | `parts_search` |
 | `bom_validate_mpn`, `bom_enrich`, `check_orderable_bom`, `check_orderable_pcb_bom` | `parts_bom` |
+| — (core-only SQLite parts library) | `parts_db` |
 | `doctor`, `get_kicad_version` | `system_info` |
 | `pcb_revision` / `sch_revision` | `board_describe` / `sch_describe` (revision field) |
 | `render_pcb` | `render_pcb` |
 
-Full-only tools (no core equivalent): live IPC (`ipc_*`), backups
-(`list_backups`, `restore_backup`), project creation/listing, library search,
-vendor product detail/purchase lists, and LCSC field application. Use the full
-profile for these.
+Full-only tools (no core equivalent): live IPC writes (`ipc_open_board`,
+`ipc_batch`, `ipc_add_track`, `ipc_add_via`, `ipc_delete_items`, `ipc_save`,
+`ipc_refill_zones`, `ipc_set_active_layer`, `ipc_get_schematic`), project
+creation/listing, library search, vendor product detail/purchase lists, and
+LCSC field application. Use the full profile for these.
 
 ## Recommended workflow
 

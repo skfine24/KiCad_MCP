@@ -24,6 +24,12 @@ def build(
     include_cpl: bool = True,
     refill_first: bool = False,
     verify_after_build: bool = False,
+    variant: str | None = None,
+    include_ipc2581: bool = False,
+    include_odb: bool = False,
+    include_ipcd356: bool = False,
+    include_svg: bool = False,
+    include_dxf: bool = False,
 ) -> dict:
     started = time.perf_counter()
     pcb = paths.normalize_path(pcb_path)
@@ -37,6 +43,12 @@ def build(
         include_bom=include_bom,
         include_cpl=include_cpl,
         refill_first=refill_first,
+        variant=variant,
+        include_ipc2581=include_ipc2581,
+        include_odb=include_odb,
+        include_ipcd356=include_ipcd356,
+        include_svg=include_svg,
+        include_dxf=include_dxf,
     )
     # The manifest is written before the zip exists, and a previous run's zip
     # would leave a stale hash in it. Refresh the manifest and the zip together
@@ -251,6 +263,12 @@ def release(
     cpl_path: str | Path | None = None,
     bom_path: str | Path | None = None,
     fabricator: str = "jlcpcb",
+    variant: str | None = None,
+    include_ipc2581: bool = False,
+    include_odb: bool = False,
+    include_ipcd356: bool = False,
+    include_svg: bool = False,
+    include_dxf: bool = False,
 ) -> dict:
     started = time.perf_counter()
     build_result = build(
@@ -263,6 +281,12 @@ def release(
         include_bom=include_bom,
         include_cpl=include_cpl,
         refill_first=refill_first,
+        variant=variant,
+        include_ipc2581=include_ipc2581,
+        include_odb=include_odb,
+        include_ipcd356=include_ipcd356,
+        include_svg=include_svg,
+        include_dxf=include_dxf,
     )
     # build() refreshes the manifest and the zip together; reuse its result.
     repack_result = build_result.get("repack") or {}
